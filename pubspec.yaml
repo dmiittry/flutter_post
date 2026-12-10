@@ -3,7 +3,7 @@ description: "Пост А-Групп — путевые листы, реестр
 publish_to: 'none'
 
 # Версия программы. Меняется командой: dart run tool/bump.dart 1.0.1 "Что изменилось"
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.14.0
