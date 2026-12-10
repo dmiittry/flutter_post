@@ -23,14 +23,28 @@ import 'package:provider/provider.dart';
 
 import 'fake_site.dart';
 
-Future<void> _font(String family, List<String> files) async {
+/// Загрузить шрифт из первых найденных файлов. false — файлов нет.
+Future<bool> _font(String family, List<String> files) async {
   final loader = FontLoader(family);
+  var found = false;
   for (final f in files) {
     final file = File(f);
-    if (file.existsSync()) loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+    if (file.existsSync()) {
+      loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+      found = true;
+    }
   }
   await loader.load();
+  return found;
 }
+
+/// Настоящий шрифт с кириллицей: Arial на Mac, Segoe UI/Arial на Windows.
+/// Без него тест рисует текст служебными квадратами и проверка вёрстки теряет смысл.
+const _textFonts = [
+  ['/System/Library/Fonts/Supplemental/Arial.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf'],
+  [r'C:\Windows\Fonts\segoeui.ttf', r'C:\Windows\Fonts\segoeuib.ttf'],
+  [r'C:\Windows\Fonts\arial.ttf', r'C:\Windows\Fonts\arialbd.ttf'],
+];
 
 void main() {
   final out = Platform.environment['SCREENS_DIR'];
@@ -38,11 +52,15 @@ void main() {
   testWidgets('экраны', (tester) async {
     final rootKey = GlobalKey();
     final flutterRoot = Platform.environment['FLUTTER_ROOT'] ?? '/Users/agroup/Documents/flutter';
-    const sys = '/System/Library/Fonts/Supplemental';
+    final files = _textFonts.firstWhere((f) => File(f.first).existsSync(), orElse: () => const []);
+    if (files.isEmpty) {
+      markTestSkipped('Нет шрифта Arial/Segoe UI — вёрстку проверить нельзя.');
+      return;
+    }
     await tester.runAsync(() async {
       await initializeDateFormatting('ru');
       for (final family in ['Segoe UI', 'Arial', 'Roboto']) {
-        await _font(family, ['$sys/Arial.ttf', '$sys/Arial Bold.ttf']);
+        await _font(family, files);
       }
       await _font('MaterialIcons', ['$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf']);
     });
