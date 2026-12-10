@@ -25,6 +25,15 @@ void main() {
       expect(parseUserDate('01.02.25', now: now), DateTime(2025, 2, 1));
       expect(parseUserDate('31.02', now: now), isNull);
       expect(parseUserDate('abc', now: now), isNull);
+      // Погрузка и выгрузка — в прошлом: число больше сегодняшнего — прошлый месяц, день.месяц — прошлый год.
+      expect(parseUserDate('5', now: now, past: true), DateTime(2026, 9, 5));
+      expect(parseUserDate('15', now: now, past: true), DateTime(2026, 9, 15));
+      expect(parseUserDate('27', now: now, past: true), DateTime(2026, 8, 27));
+      expect(parseUserDate('31', now: DateTime(2026, 3, 2), past: true), DateTime(2026, 1, 31)); // в феврале нет 31-го
+      expect(parseUserDate('30', now: DateTime(2027, 1, 1), past: true), DateTime(2026, 12, 30));
+      expect(parseUserDate('28.12', now: DateTime(2027, 1, 5), past: true), DateTime(2026, 12, 28));
+      expect(parseUserDate('01.02.27', now: now, past: true), DateTime(2027, 2, 1)); // полная дата — как написано
+      expect(parseUserDate('45', now: now, past: true), isNull);
     });
 
     test('числа, ФИО, номера ТС', () {

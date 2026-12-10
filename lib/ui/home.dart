@@ -56,6 +56,17 @@ class _HomeShellState extends State<HomeShell> {
     super.dispose();
   }
 
+  /// Вкладка открыта — курсор сразу в главное поле (работа без мыши).
+  void _select(int i) {
+    setState(() => index = i);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final page = tabs[i].page;
+      if (page is WaybillPage) WaybillPage.searchFocus.requestFocus();
+      if (page is RegistryPage) AcceptancePanel.globalKey.currentState?.focusFirst();
+    });
+  }
+
   void _notice() {
     final n = app.notices.value;
     if (n == null || !mounted) return;
@@ -87,7 +98,7 @@ class _HomeShellState extends State<HomeShell> {
             for (final t in tabs)
               NavigationRailDestination(icon: Icon(t.icon), label: Text(t.title, textAlign: TextAlign.center)),
           ],
-          onDestinationSelected: (i) => setState(() => index = i),
+          onDestinationSelected: _select,
         ),
         const VerticalDivider(width: 1),
         Expanded(

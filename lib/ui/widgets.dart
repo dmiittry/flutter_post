@@ -344,17 +344,20 @@ class DateInput extends StatelessWidget {
         decoration: InputDecoration(
           labelText: label,
           hintText: 'ДД.ММ.ГГГГ или день',
-          suffixIcon: IconButton(
-            icon: const Icon(Icons.calendar_today_outlined, size: 18),
-            onPressed: () async {
-              final d = await showDatePicker(
-                context: context,
-                initialDate: parseUserDate(controller.text) ?? DateTime.now(),
-                firstDate: DateTime(2020),
-                lastDate: DateTime.now().add(const Duration(days: 366)),
-              );
-              if (d != null) controller.text = date(d);
-            },
+          // Календарь — только мышью: Tab и Enter идут по полям, а не по кнопке.
+          suffixIcon: ExcludeFocus(
+            child: IconButton(
+              icon: const Icon(Icons.calendar_today_outlined, size: 18),
+              onPressed: () async {
+                final d = await showDatePicker(
+                  context: context,
+                  initialDate: parseUserDate(controller.text) ?? DateTime.now(),
+                  firstDate: DateTime(2020),
+                  lastDate: DateTime.now().add(const Duration(days: 366)),
+                );
+                if (d != null) controller.text = date(d);
+              },
+            ),
           ),
         ),
         onSubmitted: onSubmitted,

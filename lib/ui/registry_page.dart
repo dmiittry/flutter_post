@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -297,6 +298,30 @@ class AcceptancePanelState extends State<AcceptancePanel> {
   bool markReturned = true;
   String? message;
 
+  List<(FocusNode, TextEditingController)> get _fields =>
+      [(fNumber, number), (fTtn, ttn), (fLoad, loadDay), (fUnload, unloadDay), (fTonn, tonn), (fComment, comment)];
+
+  @override
+  void initState() {
+    super.initState();
+    // Только клавиатура: поле, куда перешли (Enter, Tab), выделено целиком — набранное заменяет старое значение.
+    for (final (f, c) in _fields) {
+      f.addListener(() {
+        if (f.hasFocus) c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
+      });
+    }
+  }
+
+  /// Вкладка «Реестр ПЛ» открыта: к номеру путёвки или, если ПЛ уже найден, к ТТН.
+  void focusFirst() => _go(entry == null ? fNumber : fTtn);
+
+  /// Перейти в поле и выделить его.
+  void _go(FocusNode f) {
+    final c = _fields.firstWhere((x) => x.$1 == f).$2;
+    c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
+    f.requestFocus();
+  }
+
   @override
   void dispose() {
     for (final c in [number, ttn, loadDay, unloadDay, tonn, comment]) {
@@ -320,7 +345,7 @@ class AcceptancePanelState extends State<AcceptancePanel> {
       markReturned = !e.returned;
       message = null;
     });
-    fTtn.requestFocus();
+    _go(fTtn);
   }
 
   void _find() {
@@ -331,6 +356,7 @@ class AcceptancePanelState extends State<AcceptancePanel> {
         entry = null;
         message = 'ПЛ «${number.text.trim()}» не найден в реестре.';
       });
+      _go(fNumber);
       return;
     }
     open(e);
@@ -352,17 +378,30 @@ class AcceptancePanelState extends State<AcceptancePanel> {
     final e = entry;
     if (e == null) {
       setState(() => message = 'Сначала найдите ПЛ по номеру.');
+      _go(fNumber);
       return;
     }
-    final load = loadDay.text.trim().isEmpty ? null : parseUserDate(loadDay.text);
-    final unload = unloadDay.text.trim().isEmpty ? null : parseUserDate(unloadDay.text);
-    if (loadDay.text.trim().isNotEmpty && load == null || unloadDay.text.trim().isNotEmpty && unload == null) {
-      setState(() => message = 'Проверьте даты погрузки и выгрузки.');
+    final load = loadDay.text.trim().isEmpty ? null : parseUserDate(loadDay.text, past: true);
+    final unload = unloadDay.text.trim().isEmpty ? null : parseUserDate(unloadDay.text, past: true);
+    if (loadDay.text.trim().isNotEmpty && load == null) {
+      setState(() => message = 'День погрузки: число («5») или дата («05.12.2026»).');
+      _go(fLoad);
+      return;
+    }
+    if (unloadDay.text.trim().isNotEmpty && unload == null) {
+      setState(() => message = 'День выгрузки: число («6») или дата («06.12.2026»).');
+      _go(fUnload);
+      return;
+    }
+    if (load != null && unload != null && unload.isBefore(load)) {
+      setState(() => message = 'Выгрузка раньше погрузки — проверьте дни.');
+      _go(fUnload);
       return;
     }
     final t = tonn.text.trim().isEmpty ? null : decimalForApi(tonn.text);
     if (tonn.text.trim().isNotEmpty && t == null) {
       setState(() => message = 'Тонны — число, например 40,5.');
+      _go(fTonn);
       return;
     }
     final route = app.routes.where((r) => r.matches(e)).firstOrNull ?? app.currentRoute;
@@ -380,14 +419,17 @@ class AcceptancePanelState extends State<AcceptancePanel> {
     );
     final n = e.numberPL;
     _clear();
-    setState(() => message = 'ПЛ $n сохранён${ttnText.isEmpty ? '' : ', ТТН $ttnText'}.');
+    setState(() => message = 'ПЛ $n сохранён${ttnText.isEmpty ? '' : ', ТТН $ttnText'}. Следующий номер — и Enter.');
   }
 
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
     final e = entry == null ? null : (app.registry.where((x) => x.uuid == entry!.uuid).firstOrNull ?? entry);
-    return Panel(
+    // Esc — очистить и вернуться к номеру путёвки.
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clear},
+      child: Panel(
       title: 'Приём ПЛ',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -400,9 +442,9 @@ class AcceptancePanelState extends State<AcceptancePanel> {
             decoration: const InputDecoration(labelText: 'Номер путёвки', helperText: 'Enter — найти. Можно без приставки.'),
             onSubmitted: (_) => _find(),
           ),
-          if (e != null) ...[
-            const SizedBox(height: 12),
+          if (e != null)
             Container(
+              margin: const EdgeInsets.only(top: 12),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: C.goldTint, borderRadius: BorderRadius.circular(12)),
               child: Column(
@@ -432,26 +474,29 @@ class AcceptancePanelState extends State<AcceptancePanel> {
                 ],
               ),
             ),
-          ],
           const SizedBox(height: 12),
+          // Ключи у полей: карточка ПЛ появляется над ними, и без ключей Flutter пересоздаёт поля —
+          // курсор переходит в ТТН, а набранное с клавиатуры туда не попадает.
           TextField(
+            key: const ValueKey('ttn'),
             controller: ttn,
             focusNode: fTtn,
             decoration: const InputDecoration(
               labelText: 'Номер ТТН',
               helperText: 'Число → с приставкой маршрута и месяцем: Т_09/26_1234',
             ),
-            onSubmitted: (_) => fLoad.requestFocus(),
+            onSubmitted: (_) => _go(fLoad),
           ),
           const SizedBox(height: 12),
           Row(
+            key: const ValueKey('days'),
             children: [
               Expanded(
                 child: DateInput(
                   controller: loadDay,
                   focusNode: fLoad,
                   label: 'День погрузки',
-                  onSubmitted: (_) => fUnload.requestFocus(),
+                  onSubmitted: (_) => _go(fUnload),
                 ),
               ),
               const SizedBox(width: 10),
@@ -460,24 +505,26 @@ class AcceptancePanelState extends State<AcceptancePanel> {
                   controller: unloadDay,
                   focusNode: fUnload,
                   label: 'День выгрузки',
-                  onSubmitted: (_) => fTonn.requestFocus(),
+                  onSubmitted: (_) => _go(fTonn),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
           TextField(
+            key: const ValueKey('tonn'),
             controller: tonn,
             focusNode: fTonn,
             inputFormatters: [decimalFormatter],
             decoration: const InputDecoration(labelText: 'Кол-во тонн', suffixText: 'т'),
-            onSubmitted: (_) => fComment.requestFocus(),
+            onSubmitted: (_) => _go(fComment),
           ),
           const SizedBox(height: 12),
           TextField(
+            key: const ValueKey('comment'),
             controller: comment,
             focusNode: fComment,
-            decoration: const InputDecoration(labelText: 'Примечание', helperText: 'Enter — сохранить'),
+            decoration: const InputDecoration(labelText: 'Примечание', helperText: 'Enter — сохранить, Esc — очистить'),
             onSubmitted: (_) => _save(),
           ),
           if (e != null && e.returned)
@@ -513,6 +560,7 @@ class AcceptancePanelState extends State<AcceptancePanel> {
             ),
           ],
         ],
+      ),
       ),
     );
   }

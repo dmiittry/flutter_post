@@ -22,7 +22,9 @@ String date(DateTime? t) => t == null ? '' : DateFormat('dd.MM.yyyy').format(t);
 
 /// Дата из ввода диспетчера: «27.09.2025», «27.09.25», «27.09» или «27» (день текущего месяца) —
 /// как в старой программе: в поле «День погрузки» достаточно набрать число.
-DateTime? parseUserDate(String input, {DateTime? now}) {
+/// [past] — дата из прошлого (погрузка, выгрузка): «30» 1-го числа — это 30-е прошлого месяца,
+/// «28.12» в январе — прошлого года.
+DateTime? parseUserDate(String input, {DateTime? now, bool past = false}) {
   final s = input.trim().replaceAll(',', '.').replaceAll('/', '.').replaceAll('-', '.');
   if (s.isEmpty) return null;
   final today = now ?? DateTime.now();
@@ -34,8 +36,19 @@ DateTime? parseUserDate(String input, {DateTime? now}) {
   if (y < 100) y += 2000;
   if (m < 1 || m > 12 || d < 1 || d > 31) return null;
   final r = DateTime(y, m, d);
-  if (r.month != m || r.day != d) return null;
-  return r;
+  final valid = r.month == m && r.day == d;
+  if (!past || parts.length == 3) return valid ? r : null;
+  if (valid && !r.isAfter(DateTime(today.year, today.month, today.day))) return r;
+  if (parts.length == 2) {
+    final prev = DateTime(y - 1, m, d);
+    return prev.month == m ? prev : null;
+  }
+  // Только число: ближайший прошлый месяц, где оно есть (31-го — не в каждом).
+  for (var back = 1; back <= 12; back++) {
+    final c = DateTime(today.year, today.month - back, d);
+    if (c.day == d) return c;
+  }
+  return null;
 }
 
 /// «100+200 + 50» → 350 (как в старом поле «Выдано ГСМ»). null — если ввод не число.

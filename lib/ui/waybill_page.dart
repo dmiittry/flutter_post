@@ -17,6 +17,9 @@ const routeColors = [C.info, C.ok, C.bad, C.goldText, Color(0xFF7A5AA6), C.graph
 class WaybillPage extends StatefulWidget {
   const WaybillPage({super.key});
 
+  /// Поле поиска водителя: в него встаёт курсор при открытии вкладки.
+  static final searchFocus = FocusNode();
+
   @override
   State<WaybillPage> createState() => _WaybillPageState();
 }
@@ -26,7 +29,7 @@ class _WaybillPageState extends State<WaybillPage> {
 
   final search1 = TextEditingController();
   final search2 = TextEditingController();
-  final focus1 = FocusNode();
+  final focus1 = WaybillPage.searchFocus;
   final focus2 = FocusNode();
   final number = TextEditingController();
   final dateFrom = TextEditingController();
@@ -62,7 +65,6 @@ class _WaybillPageState extends State<WaybillPage> {
     for (final c in [search1, search2, number, dateFrom, dateTo, marsh, organization, customer, loading, unloading, cargo, distance]) {
       c.dispose();
     }
-    focus1.dispose();
     focus2.dispose();
     super.dispose();
   }
@@ -248,6 +250,7 @@ class _WaybillPageState extends State<WaybillPage> {
               final h = app.searchDrivers(v, limit: 8);
               if (h.isEmpty) {
                 setState(() => status = 'Нет совпадений');
+                focus1.requestFocus();
               } else {
                 _pickDriver(h.first, v);
                 focus2.requestFocus();
@@ -256,11 +259,15 @@ class _WaybillPageState extends State<WaybillPage> {
           ),
           _hits(hits1, (d) => _pickDriver(d, search1.text)),
           const SizedBox(height: 12),
+          // Ключ: список совпадений над полем исчезает после Enter, и без ключа поле пересоздаётся —
+          // курсор в нём, а набранное с клавиатуры не доходит.
           TextField(
+            key: const ValueKey('driver2'),
             controller: search2,
             focusNode: focus2,
             decoration: InputDecoration(
               labelText: 'Второй водитель (если есть)',
+              helperText: 'Enter — выбрать. Ctrl+Enter — выдать путевой лист',
               prefixIcon: const Icon(Icons.person_add_alt),
               suffixIcon: driver2 == null
                   ? null
@@ -275,6 +282,7 @@ class _WaybillPageState extends State<WaybillPage> {
             onSubmitted: (v) {
               final h = app.searchDrivers(v, limit: 8);
               if (h.isNotEmpty) _pickDriver2(h.first);
+              focus2.requestFocus(); // курсор остаётся в форме — сразу Ctrl+Enter
             },
           ),
           _hits(hits2, _pickDriver2),
