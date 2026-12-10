@@ -1,0 +1,709 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../core/controller.dart';
+import '../core/format.dart';
+import '../core/models.dart';
+import 'dispatcher_dialog.dart';
+import 'theme.dart';
+import 'widgets.dart';
+
+enum _Filter { all, open, returned, pending }
+
+/// Реестр ПЛ: таблица с поиском и фильтрами, приём ПЛ по номеру, карточка и правка.
+class RegistryPage extends StatefulWidget {
+  const RegistryPage({super.key});
+
+  @override
+  State<RegistryPage> createState() => _RegistryPageState();
+}
+
+class _RegistryPageState extends State<RegistryPage> {
+  final query = TextEditingController();
+  final hScroll = ScrollController();
+  _Filter filter = _Filter.all;
+  bool onlyRoute = false;
+  static const maxRows = 500;
+
+  @override
+  void dispose() {
+    query.dispose();
+    hScroll.dispose();
+    super.dispose();
+  }
+
+  bool _match(AppController app, RegistryEntry e, String q) {
+    if (q.isEmpty) return true;
+    final hay = norm(
+      [
+        e.numberPL,
+        e.numberTN,
+        e.marsh,
+        e.comment,
+        e.dispatcher,
+        app.driverName(e.driverId),
+        app.driverName(e.driver2Id),
+        app.contractorName(e.contractorId),
+      ].join(' '),
+    );
+    return hay.contains(q) || normCar(app.carNumber(e.carId)).contains(normCar(q));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    final q = norm(query.text);
+    final route = app.currentRoute;
+    final rows = <RegistryEntry>[];
+    var total = 0;
+    for (final e in app.registry) {
+      if (onlyRoute && !route.matches(e)) continue;
+      switch (filter) {
+        case _Filter.open when e.returned:
+        case _Filter.returned when !e.returned:
+        case _Filter.pending when !(e.pending || e.error != null):
+          continue;
+        default:
+      }
+      if (!_match(app, e, q)) continue;
+      total++;
+      if (rows.length < maxRows) rows.add(e);
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 420,
+            child: SingleChildScrollView(child: AcceptancePanel(key: AcceptancePanel.globalKey)),
+          ),
+          const SizedBox(width: 18),
+          Expanded(
+            child: Card(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 320,
+                          child: TextField(
+                            controller: query,
+                            decoration: const InputDecoration(
+                              hintText: 'Поиск: № ПЛ, ТТН, ФИО, номер ТС, подрядчик',
+                              prefixIcon: Icon(Icons.search),
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        SegmentedButton<_Filter>(
+                          segments: const [
+                            ButtonSegment(value: _Filter.all, label: Text('Все')),
+                            ButtonSegment(value: _Filter.open, label: Text('Не сданы')),
+                            ButtonSegment(value: _Filter.returned, label: Text('Сданы')),
+                            ButtonSegment(value: _Filter.pending, label: Text('Не отправлены')),
+                          ],
+                          selected: {filter},
+                          showSelectedIcon: false,
+                          onSelectionChanged: (s) => setState(() => filter = s.first),
+                        ),
+                        FilterChip(
+                          label: Text('Только «${route.name}»'),
+                          selected: onlyRoute,
+                          onSelected: (v) => setState(() => onlyRoute = v),
+                        ),
+                        Text(
+                          total > rows.length ? 'Показано ${rows.length} из $total' : '$total ${plural(total, 'ПЛ', 'ПЛ', 'ПЛ')}',
+                          style: const TextStyle(color: C.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: rows.isEmpty
+                        ? EmptyNote(app.registry.isEmpty ? 'Реестр ещё не загружен с сайта' : 'Ничего не найдено')
+                        : LayoutBuilder(
+                            // Колонок больше, чем помещается: таблица целиком прокручивается вбок.
+                            builder: (context, box) => Scrollbar(
+                              controller: hScroll,
+                              thumbVisibility: true,
+                              child: SingleChildScrollView(
+                                controller: hScroll,
+                                scrollDirection: Axis.horizontal,
+                                child: SizedBox(
+                                  width: box.maxWidth > _tableWidth ? box.maxWidth : _tableWidth,
+                                  child: Column(
+                                    children: [
+                                      const _Header(),
+                                      const Divider(),
+                                      Expanded(
+                                        child: ListView.builder(
+                                          itemCount: rows.length,
+                                          itemExtent: 46,
+                                          itemBuilder: (_, i) => _Row(rows[i], odd: i.isOdd),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const _cols = <(String, double)>[
+  ('№ ПЛ', 110),
+  ('Выдан', 120),
+  ('Водитель', 220),
+  ('Подрядчик', 150),
+  ('ТС', 110),
+  ('Маршрут', 110),
+  ('Сдан', 120),
+  ('ТТН', 120),
+  ('Погр.', 82),
+  ('Выгр.', 82),
+  ('Тонн', 70),
+  ('ГСМ, л', 70),
+  ('Диспетчер', 150),
+];
+
+final double _tableWidth = _cols.fold<double>(32, (s, c) => s + c.$2);
+
+class _Header extends StatelessWidget {
+  const _Header();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    child: Row(
+      children: [
+        for (final c in _cols)
+          SizedBox(
+            width: c.$2,
+            child: Text(
+              c.$1,
+              style: const TextStyle(color: C.muted, fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _Row extends StatelessWidget {
+  const _Row(this.e, {required this.odd});
+  final RegistryEntry e;
+  final bool odd;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.read<AppController>();
+    final driver = [
+      titleCase(app.driverName(e.driverId)),
+      if (e.driver2Id != null) titleCase(app.driverName(e.driver2Id)),
+    ].join(' / ');
+    final cells = [
+      e.numberPL,
+      dateTime(e.issuedAt),
+      driver,
+      app.contractorName(e.contractorId),
+      app.carNumber(e.carId),
+      e.marsh,
+      e.returned ? dateTime(e.returnedAt) : '',
+      e.numberTN,
+      date(e.loadingTime).replaceAll(RegExp(r'\.\d{4}$'), ''),
+      date(e.unloadingTime).replaceAll(RegExp(r'\.\d{4}$'), ''),
+      num2text(e.tonn),
+      num2text(e.fuel),
+      e.dispatcher,
+    ];
+    final color = e.error != null
+        ? C.badSoft
+        : e.pending
+        ? C.infoSoft
+        : (!e.returned ? C.warnSoft.withValues(alpha: 0.5) : (odd ? C.surfaceAlt.withValues(alpha: 0.5) : null));
+    return InkWell(
+      onTap: () => AcceptancePanel.load(context, e),
+      onDoubleTap: () => showRegistryCard(context, e),
+      child: Container(
+        color: color,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        alignment: Alignment.centerLeft,
+        child: Row(
+          children: [
+            for (var i = 0; i < _cols.length; i++)
+              SizedBox(
+                width: _cols[i].$2,
+                child: i == 6 && !e.returned
+                    ? Text(
+                        e.pending ? 'не отправлен' : 'НЕ СДАЛ',
+                        style: TextStyle(color: e.pending ? C.info : C.warn, fontWeight: FontWeight.w800, fontSize: 13),
+                      )
+                    : Text(
+                        cells[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13.5, fontWeight: i == 0 ? FontWeight.w800 : FontWeight.w500),
+                      ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Приём ПЛ: номер путёвки → Enter, затем по Enter: ТТН → день погрузки → день выгрузки → тонны → примечание → сохранить.
+class AcceptancePanel extends StatefulWidget {
+  const AcceptancePanel({super.key});
+
+  static final globalKey = GlobalKey<AcceptancePanelState>();
+
+  /// Открыть ПЛ в панели приёма (щелчок по строке реестра).
+  static void load(BuildContext context, RegistryEntry e) => globalKey.currentState?.open(e);
+
+  @override
+  State<AcceptancePanel> createState() => AcceptancePanelState();
+}
+
+class AcceptancePanelState extends State<AcceptancePanel> {
+  final number = TextEditingController();
+  final ttn = TextEditingController();
+  final loadDay = TextEditingController();
+  final unloadDay = TextEditingController();
+  final tonn = TextEditingController();
+  final comment = TextEditingController();
+  final fNumber = FocusNode(),
+      fTtn = FocusNode(),
+      fLoad = FocusNode(),
+      fUnload = FocusNode(),
+      fTonn = FocusNode(),
+      fComment = FocusNode();
+  RegistryEntry? entry;
+  bool markReturned = true;
+  String? message;
+
+  @override
+  void dispose() {
+    for (final c in [number, ttn, loadDay, unloadDay, tonn, comment]) {
+      c.dispose();
+    }
+    for (final f in [fNumber, fTtn, fLoad, fUnload, fTonn, fComment]) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  void open(RegistryEntry e) {
+    setState(() {
+      entry = e;
+      number.text = e.numberPL;
+      ttn.text = e.numberTN;
+      loadDay.text = date(e.loadingTime);
+      unloadDay.text = date(e.unloadingTime);
+      tonn.text = num2text(e.tonn);
+      comment.text = e.comment;
+      markReturned = !e.returned;
+      message = null;
+    });
+    fTtn.requestFocus();
+  }
+
+  void _find() {
+    final app = context.read<AppController>();
+    final e = app.findForAcceptance(number.text);
+    if (e == null) {
+      setState(() {
+        entry = null;
+        message = 'ПЛ «${number.text.trim()}» не найден в реестре.';
+      });
+      return;
+    }
+    open(e);
+  }
+
+  void _clear() {
+    setState(() {
+      entry = null;
+      for (final c in [number, ttn, loadDay, unloadDay, tonn, comment]) {
+        c.clear();
+      }
+      message = null;
+    });
+    fNumber.requestFocus();
+  }
+
+  void _save() {
+    final app = context.read<AppController>();
+    final e = entry;
+    if (e == null) {
+      setState(() => message = 'Сначала найдите ПЛ по номеру.');
+      return;
+    }
+    final load = loadDay.text.trim().isEmpty ? null : parseUserDate(loadDay.text);
+    final unload = unloadDay.text.trim().isEmpty ? null : parseUserDate(unloadDay.text);
+    if (loadDay.text.trim().isNotEmpty && load == null || unloadDay.text.trim().isNotEmpty && unload == null) {
+      setState(() => message = 'Проверьте даты погрузки и выгрузки.');
+      return;
+    }
+    final t = tonn.text.trim().isEmpty ? null : decimalForApi(tonn.text);
+    if (tonn.text.trim().isNotEmpty && t == null) {
+      setState(() => message = 'Тонны — число, например 40,5.');
+      return;
+    }
+    final route = app.routes.where((r) => r.matches(e)).firstOrNull ?? app.currentRoute;
+    final ttnText = formatTtn(ttn.text, route.ttnPrefix, load);
+    app.accept(
+      e,
+      Acceptance(
+        numberTN: ttnText,
+        loadingDate: load,
+        unloadingDate: unload,
+        tonn: t,
+        comment: comment.text,
+        returnedAt: markReturned ? DateTime.now() : null,
+      ),
+    );
+    final n = e.numberPL;
+    _clear();
+    setState(() => message = 'ПЛ $n сохранён${ttnText.isEmpty ? '' : ', ТТН $ttnText'}.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    final e = entry == null ? null : (app.registry.where((x) => x.uuid == entry!.uuid).firstOrNull ?? entry);
+    return Panel(
+      title: 'Приём ПЛ',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: number,
+            focusNode: fNumber,
+            autofocus: true,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            decoration: const InputDecoration(labelText: 'Номер путёвки', helperText: 'Enter — найти. Можно без приставки.'),
+            onSubmitted: (_) => _find(),
+          ),
+          if (e != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: C.goldTint, borderRadius: BorderRadius.circular(12)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text('ПЛ ${e.numberPL}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                      ),
+                      StatusPill(e),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(titleCase(app.driverName(e.driverId)), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(['${app.carMarka(e.carId)} ${app.carNumber(e.carId)}'.trim(), app.contractorName(e.contractorId)]
+                  .where((s) => s.isNotEmpty)
+                  .join(' · ')),
+                  Text(
+                    'Выдан ${dateTime(e.issuedAt)}${e.marsh.isEmpty ? '' : ' · ${e.marsh}'}',
+                    style: const TextStyle(color: C.muted),
+                  ),
+                  Text(
+                    'Заправлено по программе ГСМ: ${e.fuel == null ? '—' : '${num2text(e.fuel)} л'}',
+                    style: const TextStyle(color: C.muted),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: ttn,
+            focusNode: fTtn,
+            decoration: const InputDecoration(
+              labelText: 'Номер ТТН',
+              helperText: 'Число → с приставкой маршрута и месяцем: Т_09/26_1234',
+            ),
+            onSubmitted: (_) => fLoad.requestFocus(),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: DateInput(
+                  controller: loadDay,
+                  focusNode: fLoad,
+                  label: 'День погрузки',
+                  onSubmitted: (_) => fUnload.requestFocus(),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DateInput(
+                  controller: unloadDay,
+                  focusNode: fUnload,
+                  label: 'День выгрузки',
+                  onSubmitted: (_) => fTonn.requestFocus(),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: tonn,
+            focusNode: fTonn,
+            inputFormatters: [decimalFormatter],
+            decoration: const InputDecoration(labelText: 'Кол-во тонн', suffixText: 'т'),
+            onSubmitted: (_) => fComment.requestFocus(),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: comment,
+            focusNode: fComment,
+            decoration: const InputDecoration(labelText: 'Примечание', helperText: 'Enter — сохранить'),
+            onSubmitted: (_) => _save(),
+          ),
+          if (e != null && e.returned)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: markReturned,
+              onChanged: (v) => setState(() => markReturned = v ?? false),
+              title: const Text('Обновить время сдачи на текущее'),
+            ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(onPressed: _save, child: const Text('Сохранить')),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(onPressed: _clear, child: const Text('Очистить')),
+            ],
+          ),
+          if (e != null) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: () => showRegistryCard(context, e),
+              icon: const Icon(Icons.open_in_new, size: 18),
+              label: const Text('Карточка ПЛ, правка, печать'),
+            ),
+          ],
+          if (message != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              message!,
+              style: const TextStyle(color: C.muted, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Карточка ПЛ: все данные, исправление водителя/ТС/подрядчика/номера, повторная печать бланка.
+Future<void> showRegistryCard(BuildContext context, RegistryEntry e) =>
+    showDialog<void>(context: context, builder: (_) => _RegistryCard(e));
+
+class _RegistryCard extends StatelessWidget {
+  const _RegistryCard(this.initial);
+  final RegistryEntry initial;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    final e = app.registry.where((x) => x.uuid == initial.uuid).firstOrNull ?? initial;
+    Future<void> edit(String field, Object? value) async {
+      app.editRegistry(e, {field: value});
+    }
+
+    return AlertDialog(
+      title: Row(
+        children: [
+          Expanded(child: Text('Путевой лист ${e.numberPL}')),
+          StatusPill(e),
+        ],
+      ),
+      content: SizedBox(
+        width: 640,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (e.error != null) ...[
+                Banner2('Сайт не принял: ${e.error}', color: C.bad, bg: C.badSoft, icon: Icons.error_outline),
+                const SizedBox(height: 10),
+              ],
+              InfoRow('Номер ПЛ', e.numberPL, bold: true),
+              InfoRow('Выдан', dateTime(e.issuedAt)),
+              InfoRow('Диспетчер', e.dispatcher),
+              InfoRow('Водитель', titleCase(app.driverName(e.driverId))),
+              InfoRow('Второй водитель', titleCase(app.driverName(e.driver2Id))),
+              InfoRow('ТС', '${app.carMarka(e.carId)} ${app.carNumber(e.carId)}'.trim()),
+              InfoRow('Подрядчик', app.contractorName(e.contractorId)),
+              InfoRow('Маршрут', e.marsh),
+              InfoRow(
+                'Погрузка → разгрузка',
+                [
+                  app.loadingPoints[e.loadingPointId]?.name ?? '',
+                  app.unloadingPoints[e.unloadingPointId]?.name ?? '',
+                ].where((s) => s.isNotEmpty).join(' → '),
+              ),
+              InfoRow('Груз', app.cargo[e.cargoId]?.name ?? ''),
+              InfoRow('Сдан', dateTime(e.returnedAt)),
+              InfoRow('Номер ТТН', e.numberTN),
+              InfoRow('Погрузка / выгрузка', [date(e.loadingTime), date(e.unloadingTime)].where((s) => s.isNotEmpty).join(' / ')),
+              InfoRow('Тонн', num2text(e.tonn)),
+              InfoRow('ГСМ (программа ГСМ)', e.fuel == null ? '' : '${num2text(e.fuel)} л'),
+              InfoRow('Примечание', e.comment),
+              InfoRow('На сайте', e.id == null ? 'ещё не отправлен' : 'запись №${e.id}'),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.badge_outlined, size: 18),
+                    label: const Text('Сменить водителя'),
+                    onPressed: () async {
+                      final d = await showSearchPicker<Driver>(
+                        context,
+                        title: 'Водитель',
+                        search: (q) => app.searchDrivers(q),
+                        titleOf: (d) => titleCase(d.fullName),
+                        subtitleOf: (d) => d.carIds.map(app.carNumber).join(', '),
+                      );
+                      if (d != null) await edit('driver', d.id);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.person_add_alt, size: 18),
+                    label: Text(e.driver2Id == null ? 'Второй водитель' : 'Сменить второго'),
+                    onPressed: () async {
+                      final d = await showSearchPicker<Driver>(
+                        context,
+                        title: 'Второй водитель',
+                        search: (q) => app.searchDrivers(q),
+                        titleOf: (d) => titleCase(d.fullName),
+                      );
+                      if (d != null) await edit('driver2', d.id);
+                    },
+                  ),
+                  if (e.driver2Id != null)
+                    OutlinedButton(onPressed: () => edit('driver2', null), child: const Text('Убрать второго')),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                    label: const Text('Сменить ТС'),
+                    onPressed: () async {
+                      final c = await showSearchPicker<Car>(
+                        context,
+                        title: 'ТС',
+                        search: app.searchCars,
+                        titleOf: (c) => c.number,
+                        subtitleOf: (c) => app.carMarka(c.id),
+                      );
+                      if (c != null) await edit('number', c.id);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.business_outlined, size: 18),
+                    label: const Text('Сменить подрядчика'),
+                    onPressed: () async {
+                      final c = await showSearchPicker<Contractor>(
+                        context,
+                        title: 'Подрядчик',
+                        search: (q) => [
+                          for (final c in app.contractors)
+                            if (norm(c.title + c.inn).contains(norm(q))) c,
+                        ].take(50).toList(),
+                        titleOf: (c) => c.title,
+                      );
+                      if (c != null) await edit('pod', c.id);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.headset_mic_outlined, size: 18),
+                    label: const Text('Диспетчер'),
+                    onPressed: () async {
+                      final n = await showDispatcherDialog(context, title: 'Диспетчер ПЛ ${e.numberPL}', setCurrent: false);
+                      if (n != null && n != e.dispatcher) await edit('dispatcher', n);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.tag, size: 18),
+                    label: const Text('Номер ПЛ'),
+                    onPressed: () async {
+                      final ctl = TextEditingController(text: e.numberPL);
+                      final v = await showDialog<String>(
+                        context: context,
+                        builder: (c) => AlertDialog(
+                          title: const Text('Номер ПЛ'),
+                          content: SizedBox(
+                            width: 360,
+                            child: TextField(controller: ctl, autofocus: true, onSubmitted: (v) => Navigator.pop(c, v.trim())),
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Отмена')),
+                            FilledButton(onPressed: () => Navigator.pop(c, ctl.text.trim()), child: const Text('Сохранить')),
+                          ],
+                        ),
+                      );
+                      if (v == null || v.isEmpty || v == e.numberPL) return;
+                      final dup = app.findByNumber(v);
+                      if (dup != null && dup.uuid != e.uuid) {
+                        if (context.mounted) toast(context, 'ПЛ $v уже есть в реестре.', error: true);
+                        return;
+                      }
+                      await edit('numberPL', v);
+                    },
+                  ),
+                  if (e.returned)
+                    OutlinedButton(
+                      onPressed: () async {
+                        if (await confirm(context, 'Снять отметку сдачи?', 'ПЛ ${e.numberPL} снова будет «на линии».')) {
+                          await edit('dataSDPL', null);
+                        }
+                      },
+                      child: const Text('Снять сдачу'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton.icon(
+          icon: const Icon(Icons.print_outlined),
+          label: const Text('Бланк ПЛ'),
+          onPressed: () async {
+            try {
+              final path = await app.reprint(e);
+              if (context.mounted) toast(context, 'Бланк сохранён: $path');
+            } catch (err) {
+              if (context.mounted) toast(context, errorText(err), error: true);
+            }
+          },
+        ),
+        FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть')),
+      ],
+    );
+  }
+}

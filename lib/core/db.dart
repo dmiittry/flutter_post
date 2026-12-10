@@ -1,0 +1,271 @@
+import 'dart:convert';
+
+import 'package:sqlite3/sqlite3.dart';
+
+import 'format.dart';
+import 'models.dart';
+
+/// Пункт очереди отправки на сайт.
+class OutboxItem {
+  OutboxItem(this.seq, this.op, this.ref, this.body, this.status, this.error, this.tries, this.createdAt);
+
+  final int seq;
+
+  /// registry_create — новый ПЛ; registry_patch — изменение ПЛ (приём, правка).
+  final String op;
+
+  /// Ключ записи реестра (uuid).
+  final String ref;
+  final Map<String, dynamic> body;
+  final String status;
+  final String? error;
+  final int tries;
+  final DateTime createdAt;
+
+  bool get failed => status == 'error';
+}
+
+/// Локальная база программы (SQLite): справочники и реестр с сайта, очередь отправки.
+/// Всё, что делает диспетчер, сначала пишется сюда — программа работает и без интернета.
+class LocalDb {
+  LocalDb._(this.db);
+
+  final Database db;
+
+  static LocalDb open(String path) {
+    final db = sqlite3.open(path);
+    db.execute('PRAGMA journal_mode=WAL');
+    db.execute('PRAGMA synchronous=FULL');
+    final local = LocalDb._(db);
+    local._migrate();
+    return local;
+  }
+
+  static LocalDb memory() {
+    final local = LocalDb._(sqlite3.openInMemory());
+    local._migrate();
+    return local;
+  }
+
+  void close() => db.close();
+
+  void _migrate() {
+    final version = db.select('PRAGMA user_version').first.values.first as int;
+    if (version < 1) {
+      db.execute('''
+        CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE refs (
+          kind TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, search TEXT NOT NULL, data TEXT NOT NULL,
+          PRIMARY KEY (kind, id));
+        CREATE INDEX refs_name ON refs(kind, name);
+        CREATE TABLE registry (
+          uuid TEXT PRIMARY KEY, id INTEGER UNIQUE, number TEXT NOT NULL, car_id INTEGER, issued TEXT,
+          pending INTEGER NOT NULL DEFAULT 0, error TEXT, data TEXT NOT NULL);
+        CREATE INDEX registry_number ON registry(number);
+        CREATE INDEX registry_car ON registry(car_id);
+        CREATE INDEX registry_issued ON registry(issued);
+        CREATE TABLE outbox (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, ref TEXT NOT NULL, body TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending', error TEXT, tries INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL);
+        PRAGMA user_version = 1;
+      ''');
+    }
+  }
+
+  T transaction<T>(T Function() body) {
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      final r = body();
+      db.execute('COMMIT');
+      return r;
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  // ------------------------------------------------------------ настройки
+
+  String? getString(String key) {
+    final rs = db.select('SELECT value FROM kv WHERE key = ?', [key]);
+    return rs.isEmpty ? null : rs.first['value'] as String?;
+  }
+
+  void setString(String key, String? value) {
+    if (value == null) {
+      db.execute('DELETE FROM kv WHERE key = ?', [key]);
+    } else {
+      db.execute('INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+          [key, value]);
+    }
+  }
+
+  Object? getJson(String key) {
+    final s = getString(key);
+    if (s == null) return null;
+    try {
+      return jsonDecode(s);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void setJson(String key, Object? value) => setString(key, value == null ? null : jsonEncode(value));
+
+  // ------------------------------------------------------------ справочники сайта
+
+  /// Заменить справочник целиком (пришёл с сайта).
+  void replaceRefs(RefKind kind, List<Map<String, dynamic>> rows) {
+    db.execute('DELETE FROM refs WHERE kind = ?', [kind.name]);
+    final st = db.prepare('INSERT OR REPLACE INTO refs(kind, id, name, search, data) VALUES(?, ?, ?, ?, ?)');
+    try {
+      for (final j in rows) {
+        st.execute([kind.name, j['id'], kind.nameOf(j), kind.searchOf(j), jsonEncode(j)]);
+      }
+    } finally {
+      st.close();
+    }
+  }
+
+  /// Одна запись справочника (после создания или правки на сайте).
+  void putRef(RefKind kind, Map<String, dynamic> j) {
+    db.execute('INSERT OR REPLACE INTO refs(kind, id, name, search, data) VALUES(?, ?, ?, ?, ?)',
+        [kind.name, j['id'], kind.nameOf(j), kind.searchOf(j), jsonEncode(j)]);
+  }
+
+  List<Map<String, dynamic>> refs(RefKind kind) => [
+        for (final r in db.select('SELECT data FROM refs WHERE kind = ? ORDER BY name COLLATE NOCASE, id', [kind.name]))
+          Map<String, dynamic>.from(jsonDecode(r['data'] as String) as Map)
+      ];
+
+  int countRefs(RefKind kind) => db.select('SELECT COUNT(*) c FROM refs WHERE kind = ?', [kind.name]).first['c'] as int;
+
+  // ------------------------------------------------------------ реестр ПЛ
+
+  RegistryEntry _entry(Row r) => RegistryEntry(
+        r['uuid'] as String,
+        Map<String, dynamic>.from(jsonDecode(r['data'] as String) as Map),
+        pending: (r['pending'] as int) == 1,
+        error: r['error'] as String?,
+      );
+
+  List<RegistryEntry> registry() => [
+        for (final r in db.select('SELECT * FROM registry ORDER BY COALESCE(issued, \'9999\') DESC, id DESC'))
+          _entry(r)
+      ];
+
+  int countRegistry() => db.select('SELECT COUNT(*) c FROM registry').first['c'] as int;
+
+  RegistryEntry? registryByUuid(String uuid) {
+    final rs = db.select('SELECT * FROM registry WHERE uuid = ?', [uuid]);
+    return rs.isEmpty ? null : _entry(rs.first);
+  }
+
+  RegistryEntry? registryById(int id) {
+    final rs = db.select('SELECT * FROM registry WHERE id = ?', [id]);
+    return rs.isEmpty ? null : _entry(rs.first);
+  }
+
+  List<String> registryNumbers() => [for (final r in db.select('SELECT number FROM registry')) r['number'] as String];
+
+  /// Записать ПЛ этого ПК (новый или изменённый, ещё не отправленный).
+  void putLocalRegistry(String uuid, Map<String, dynamic> data, {bool pending = true, String? error}) {
+    db.execute(
+        'INSERT INTO registry(uuid, id, number, car_id, issued, pending, error, data) VALUES(?, ?, ?, ?, ?, ?, ?, ?) '
+        'ON CONFLICT(uuid) DO UPDATE SET id = excluded.id, number = excluded.number, car_id = excluded.car_id, '
+        'issued = excluded.issued, pending = excluded.pending, error = excluded.error, data = excluded.data',
+        [
+          uuid,
+          data['id'],
+          '${data['numberPL'] ?? ''}'.trim(),
+          data['number'],
+          _issued(data),
+          pending ? 1 : 0,
+          error,
+          jsonEncode(data),
+        ]);
+  }
+
+  /// ПЛ с сайта. Запись этого ПК с неотправленными изменениями не перезаписывается — только узнаёт свой id.
+  /// Возвращает uuid записи.
+  String putServerRegistry(Map<String, dynamic> j) {
+    final id = j['id'] as int;
+    final clientUuid = j['client_uuid'] as String?;
+    var rs = db.select('SELECT uuid, pending, data FROM registry WHERE id = ?', [id]);
+    if (rs.isEmpty && clientUuid != null) {
+      rs = db.select('SELECT uuid, pending, data FROM registry WHERE uuid = ?', [clientUuid]);
+    }
+    final uuid = rs.isNotEmpty ? rs.first['uuid'] as String : (clientUuid ?? 'id:$id');
+    if (rs.isNotEmpty && (rs.first['pending'] as int) == 1) {
+      final local = Map<String, dynamic>.from(jsonDecode(rs.first['data'] as String) as Map);
+      if (local['id'] == null) {
+        local['id'] = id;
+        db.execute('UPDATE registry SET id = ?, data = ? WHERE uuid = ?', [id, jsonEncode(local), uuid]);
+      }
+      return uuid;
+    }
+    putLocalRegistry(uuid, j, pending: false);
+    return uuid;
+  }
+
+  void setRegistryState(String uuid, {required bool pending, String? error}) {
+    db.execute('UPDATE registry SET pending = ?, error = ? WHERE uuid = ?', [pending ? 1 : 0, error, uuid]);
+  }
+
+  void deleteRegistry(String uuid) => db.execute('DELETE FROM registry WHERE uuid = ?', [uuid]);
+
+  /// Убрать ПЛ, которых больше нет на сайте (после полной загрузки). Свои неотправленные остаются.
+  int dropRegistryExcept(Set<int> serverIds) {
+    final gone = <String>[];
+    for (final r in db.select('SELECT uuid, id FROM registry WHERE pending = 0 AND id IS NOT NULL')) {
+      if (!serverIds.contains(r['id'])) gone.add(r['uuid'] as String);
+    }
+    for (final u in gone) {
+      deleteRegistry(u);
+    }
+    return gone.length;
+  }
+
+  static String? _issued(Map<String, dynamic> j) {
+    final t = parseTime(j['dataPOPL']);
+    return t == null ? null : apiDateTime(t);
+  }
+
+  // ------------------------------------------------------------ очередь
+
+  int addOutbox(String op, String ref, Map<String, dynamic> body) {
+    db.execute('INSERT INTO outbox(op, ref, body, created_at) VALUES(?, ?, ?, ?)',
+        [op, ref, jsonEncode(body), DateTime.now().toIso8601String()]);
+    return db.lastInsertRowId;
+  }
+
+  OutboxItem _item(Row r) => OutboxItem(
+        r['seq'] as int,
+        r['op'] as String,
+        r['ref'] as String,
+        Map<String, dynamic>.from(jsonDecode(r['body'] as String) as Map),
+        r['status'] as String,
+        r['error'] as String?,
+        r['tries'] as int,
+        DateTime.parse(r['created_at'] as String),
+      );
+
+  List<OutboxItem> outbox() => [for (final r in db.select('SELECT * FROM outbox ORDER BY seq')) _item(r)];
+
+  List<OutboxItem> outboxFor(String ref) =>
+      [for (final r in db.select('SELECT * FROM outbox WHERE ref = ? ORDER BY seq', [ref])) _item(r)];
+
+  int countOutbox() => db.select('SELECT COUNT(*) c FROM outbox').first['c'] as int;
+  int countOutboxErrors() => db.select("SELECT COUNT(*) c FROM outbox WHERE status = 'error'").first['c'] as int;
+
+  void outboxDone(int seq) => db.execute('DELETE FROM outbox WHERE seq = ?', [seq]);
+
+  void outboxFail(int seq, String error, {bool fatal = false}) => db.execute(
+      'UPDATE outbox SET tries = tries + 1, error = ?, status = ? WHERE seq = ?', [error, fatal ? 'error' : 'pending', seq]);
+
+  void outboxUpdate(int seq, Map<String, dynamic> body) =>
+      db.execute("UPDATE outbox SET body = ?, status = 'pending', error = NULL WHERE seq = ?", [jsonEncode(body), seq]);
+
+  void outboxRetry(int seq) => db.execute("UPDATE outbox SET status = 'pending', error = NULL WHERE seq = ?", [seq]);
+}

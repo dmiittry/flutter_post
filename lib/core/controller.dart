@@ -1,0 +1,955 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import 'api.dart';
+import 'db.dart';
+import 'format.dart';
+import 'log.dart';
+import 'models.dart';
+import 'platform.dart';
+import 'report.dart';
+import 'sync.dart';
+import 'updater.dart';
+import 'waybill.dart';
+
+const appVersion = '1.0.0';
+const defaultServer = 'https://agroup14.ru';
+
+/// Черновик путевого листа с вкладки «Путевой лист».
+class WaybillDraft {
+  WaybillDraft({
+    required this.route,
+    required this.numberPl,
+    required this.dateFrom,
+    required this.dateTo,
+    required this.driver,
+    this.driver2,
+    this.car,
+    this.contractor,
+    this.organization = '',
+    this.customer = '',
+    this.loadingPlace = '',
+    this.unloadingPlace = '',
+    this.cargo = '',
+    this.distance = '',
+    this.dispatcher = '',
+    this.marsh = '',
+  });
+
+  final RoutePreset route;
+  final String numberPl;
+  final DateTime dateFrom;
+  final DateTime dateTo;
+  final Driver driver;
+  final Driver? driver2;
+  final Car? car;
+  final Contractor? contractor;
+  final String organization;
+  final String customer;
+  final String loadingPlace;
+  final String unloadingPlace;
+  final String cargo;
+  final String distance;
+  final String dispatcher;
+  final String marsh;
+}
+
+/// Приём ПЛ (сдача водителем): то, что в старой программе вводилось после номера путёвки.
+class Acceptance {
+  Acceptance({
+    this.numberTN = '',
+    this.loadingDate,
+    this.unloadingDate,
+    this.tonn,
+    this.comment = '',
+    this.returnedAt,
+  });
+
+  final String numberTN;
+  final DateTime? loadingDate;
+  final DateTime? unloadingDate;
+  final String? tonn;
+  final String comment;
+
+  /// Время сдачи ПЛ. null — оставить как было (правка уже сданного ПЛ).
+  final DateTime? returnedAt;
+}
+
+class AppController extends ChangeNotifier {
+  AppController._(this.db, this.log, this.api, this.dataDir, this.http_);
+
+  final LocalDb db;
+  final AppLog log;
+  final PostApi api;
+  final Directory dataDir;
+  final http.Client http_;
+  late final sync = SyncService(db, api, log);
+  final _uuid = const Uuid();
+
+  static Future<AppController> create() async {
+    final support = await getApplicationSupportDirectory();
+    await support.create(recursive: true);
+    final log = AppLog(Directory('${support.path}${Platform.pathSeparator}logs'));
+    final db = LocalDb.open('${support.path}${Platform.pathSeparator}post.sqlite3');
+    String id;
+    try {
+      id = await machineId();
+    } catch (e) {
+      log.error('Отпечаток ПК', e);
+      id = 'unknown';
+    }
+    final client = http.Client();
+    final api = PostApi(baseUrl: db.getString('server_url') ?? defaultServer, machineId: id, appVersion: appVersion, client: client);
+    final c = AppController._(db, log, api, support, client);
+    c._load();
+    log.info('Запуск $appVersion, ${Platform.operatingSystem}');
+    unawaited(c.updater.cleanup());
+    return c;
+  }
+
+  /// Для тестов: база в памяти и подставной HTTP-клиент.
+  @visibleForTesting
+  static AppController test(LocalDb db, http.Client client, Directory dir) {
+    final api = PostApi(baseUrl: 'https://test.local', machineId: 'test', appVersion: appVersion, client: client);
+    final c = AppController._(db, AppLog(Directory('${dir.path}/logs')), api, dir, client);
+    c._load();
+    return c;
+  }
+
+  // ------------------------------------------------------------ состояние
+
+  Map<String, dynamic>? me;
+  bool online = false;
+  bool syncing = false;
+  bool loading = false;
+  String? loadingText;
+  String? syncError;
+  DateTime? syncedAt;
+  bool needLogin = false;
+  double uiScale = 1.0;
+  final notices = ValueNotifier<String?>(null);
+
+  List<Driver> drivers = [];
+  List<Car> cars = [];
+  List<Contractor> contractors = [];
+  Map<int, Driver> driverById = {};
+  Map<int, Car> carById = {};
+  Map<int, Contractor> contractorById = {};
+  Map<int, Ref> markas = {}, models = {}, organizations = {}, customers = {}, loadingPoints = {}, unloadingPoints = {},
+      cargo = {}, seasons = {};
+  List<RegistryEntry> registry = [];
+  List<RoutePreset> routes = [];
+
+  bool get loggedIn => api.credentials != null;
+  String get serverUrl => api.baseUrl;
+  String get userName {
+    final m = me;
+    if (m == null) return '';
+    final n = '${m['last_name'] ?? ''} ${m['first_name'] ?? ''}'.trim();
+    return n.isNotEmpty ? n : '${m['username'] ?? ''}';
+  }
+
+  int get outboxCount => db.countOutbox();
+  int get outboxErrors => db.countOutboxErrors();
+
+  Timer? _timer;
+  DateTime? _nextRefs;
+  bool _tickBusy = false;
+
+  void _load() {
+    api.credentials = Credentials.fromJson(_decodeJson(unprotectSecret(db.getString('credentials'))));
+    me = db.getJson('me') as Map<String, dynamic>?;
+    uiScale = double.tryParse(db.getString('ui_scale') ?? '') ?? 1.0;
+    _loadRoutes();
+    _reloadRefs();
+    _reloadRegistry();
+  }
+
+  static Object? _decodeJson(String? s) {
+    if (s == null) return null;
+    try {
+      return jsonDecode(s);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _reloadRefs() {
+    drivers = [for (final j in db.refs(RefKind.drivers)) Driver(j)];
+    cars = [for (final j in db.refs(RefKind.cars)) Car(j)];
+    contractors = [for (final j in db.refs(RefKind.contractors)) Contractor(j)];
+    driverById = {for (final d in drivers) d.id: d};
+    carById = {for (final c in cars) c.id: c};
+    contractorById = {for (final c in contractors) c.id: c};
+    Map<int, Ref> m(RefKind k) => {for (final j in db.refs(k)) (j['id'] as int): Ref(j)};
+    markas = m(RefKind.markas);
+    models = m(RefKind.models);
+    organizations = m(RefKind.organizations);
+    customers = m(RefKind.customers);
+    loadingPoints = m(RefKind.loadingPoints);
+    unloadingPoints = m(RefKind.unloadingPoints);
+    cargo = m(RefKind.cargo);
+    seasons = m(RefKind.seasons);
+  }
+
+  void _reloadRegistry() => registry = db.registry();
+
+  // ------------------------------------------------------------ подписи для экрана
+
+  String driverName(int? id) => id == null ? '' : (driverById[id]?.fullName ?? 'водитель №$id');
+  String carNumber(int? id) => id == null ? '' : (carById[id]?.number ?? 'ТС №$id');
+  String carMarka(int? carId) {
+    final c = carId == null ? null : carById[carId];
+    return c?.markaId == null ? '' : (markas[c!.markaId]?.name ?? '');
+  }
+
+  String contractorName(int? id) => id == null ? '' : (contractorById[id]?.title ?? 'подрядчик №$id');
+
+  /// Подрядчик водителя: из карточки водителя, иначе — из списка водителей подрядчика.
+  Contractor? contractorOfDriver(Driver d) {
+    if (d.contractorId != null) return contractorById[d.contractorId];
+    for (final c in contractors) {
+      if (c.driverIds.contains(d.id)) return c;
+    }
+    return null;
+  }
+
+  Contractor? contractorOfCar(Car car) {
+    for (final c in contractors) {
+      if (c.carIds.contains(car.id)) return c;
+    }
+    return null;
+  }
+
+  List<Driver> driversOfCar(int carId) => [for (final d in drivers) if (d.carIds.contains(carId)) d];
+
+  /// Поиск водителя по ФИО, ВУ, телефону или номеру закреплённого ТС (как в старой программе).
+  List<Driver> searchDrivers(String query, {int limit = 30, bool includeRejected = false}) {
+    final q = norm(query);
+    if (q.isEmpty) return const [];
+    final qc = normCar(query);
+    final byCar = {for (final c in cars) if (normCar(c.number).contains(qc)) c.id};
+    final out = <Driver>[];
+    for (final d in drivers) {
+      if (!includeRejected && d.rejected) continue;
+      final hit = norm('${d.fullName} ${d.license} ${d.phone}').contains(q) || d.carIds.any(byCar.contains);
+      if (hit) out.add(d);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  List<Car> searchCars(String query, {int limit = 30}) {
+    final q = normCar(query);
+    if (q.isEmpty) return const [];
+    return [for (final c in cars) if (normCar(c.number).contains(q)) c].take(limit).toList();
+  }
+
+  /// Сезон по умолчанию: активный, в который попадает сегодняшняя дата.
+  int? currentSeasonId([DateTime? now]) {
+    final t = now ?? DateTime.now();
+    final day = DateTime(t.year, t.month, t.day);
+    Ref? best;
+    for (final s in seasons.values) {
+      if (!s.active) continue;
+      final a = s.dateStart, b = s.dateEnd;
+      if (a != null && day.isBefore(a)) continue;
+      if (b != null && day.isAfter(b)) continue;
+      if (best == null || (a != null && (best.dateStart == null || a.isAfter(best.dateStart!)))) best = s;
+    }
+    return best?.id;
+  }
+
+  // ------------------------------------------------------------ вход
+
+  Future<void> login({required String server, String username = '', String password = '', String token = ''}) async {
+    final url = server.trim().isEmpty ? defaultServer : server.trim();
+    final creds = token.trim().isNotEmpty
+        ? Credentials.token(token.trim())
+        : Credentials.password(username.trim(), password);
+    final prevUrl = api.baseUrl;
+    final prevCreds = api.credentials;
+    api.baseUrl = url;
+    api.credentials = creds;
+    try {
+      final r = await api.get('users/me/');
+      me = r.map;
+    } catch (e) {
+      api.baseUrl = prevUrl;
+      api.credentials = prevCreds;
+      rethrow;
+    }
+    final serverChanged = (db.getString('server_url') ?? defaultServer) != url;
+    db.transaction(() {
+      db.setString('server_url', url == defaultServer ? null : url);
+      db.setString('credentials', protectSecret(jsonEncode(creds.toJson())));
+      db.setJson('me', me);
+      if (serverChanged) {
+        db.setString('reg_cursor', null);
+        db.setString('refs_at', null);
+      }
+    });
+    needLogin = false;
+    online = true;
+    log.info('Вход: ${me?['username']}');
+    notifyListeners();
+    await refreshAll(fullRegistry: serverChanged || !sync.registryLoaded);
+    start();
+  }
+
+  void logout() {
+    _timer?.cancel();
+    api.credentials = null;
+    me = null;
+    db.setString('credentials', null);
+    db.setJson('me', null);
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ синхронизация
+
+  void start() {
+    if (!loggedIn) return;
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) => _tick());
+    _nextRefs ??= DateTime.now().add(const Duration(minutes: 10));
+    _nextUpdateCheck = DateTime.now().add(const Duration(seconds: 10));
+    unawaited(_tick());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _tick() async {
+    if (_tickBusy || !loggedIn || needLogin) return;
+    _tickBusy = true;
+    try {
+      if (_nextUpdateCheck != null && DateTime.now().isAfter(_nextUpdateCheck!)) unawaited(checkUpdate());
+      if (!sync.registryLoaded || db.getString('refs_at') == null) {
+        await refreshAll(fullRegistry: !sync.registryLoaded);
+        return;
+      }
+      await _pushAndPull();
+      if (_nextRefs != null && DateTime.now().isAfter(_nextRefs!)) {
+        _nextRefs = DateTime.now().add(const Duration(minutes: 10));
+        await sync.pullRefs();
+        _reloadRefs();
+        notifyListeners();
+      }
+      final fullAt = DateTime.tryParse(db.getString('reg_full_at') ?? '');
+      if (fullAt == null || DateTime.now().difference(fullAt) > const Duration(hours: 24)) {
+        await sync.pullRegistry(full: true);
+        _reloadRegistry();
+        notifyListeners();
+      }
+    } on ApiError catch (e) {
+      _apiFailed(e);
+    } catch (e, st) {
+      log.error('Синхронизация', e, st);
+    } finally {
+      _tickBusy = false;
+    }
+  }
+
+  Future<void> _pushAndPull() async {
+    syncing = true;
+    notifyListeners();
+    try {
+      final pushed = await sync.push();
+      if (pushed.unauthorized) throw ApiError('Неверный логин или пароль.', status: 401);
+      if (pushed.failed > 0) notices.value = 'Сайт не принял ${pushed.failed} ${plural(pushed.failed, 'запись', 'записи', 'записей')} — откройте «Очередь».';
+      final fresh = await sync.pullRegistry();
+      _reloadRegistry();
+      online = !pushed.offline;
+      syncError = pushed.offline ? 'Нет связи — записи ждут в очереди' : null;
+      syncedAt = DateTime.now();
+      if (fresh.isNotEmpty) {
+        final e = fresh.first;
+        notices.value = fresh.length == 1
+            ? 'Новый ПЛ ${e.numberPL}: ${driverName(e.driverId)}, ${carNumber(e.carId)}'
+            : 'Новых ПЛ с сайта: ${fresh.length}';
+      }
+    } finally {
+      syncing = false;
+      notifyListeners();
+    }
+  }
+
+  void _apiFailed(ApiError e) {
+    if (e.unauthorized) {
+      needLogin = true;
+      syncError = e.message;
+    } else {
+      online = false;
+      syncError = e.offline ? 'Нет связи с сайтом — работа продолжается, записи ждут в очереди' : e.message;
+    }
+    syncing = false;
+    loading = false;
+    notifyListeners();
+  }
+
+  /// Всё заново: справочники и реестр (кнопка «Обновить»).
+  Future<void> refreshAll({bool fullRegistry = false}) async {
+    loading = true;
+    loadingText = 'Загрузка справочников…';
+    notifyListeners();
+    try {
+      await sync.push();
+      await sync.pullRefs(progress: (k) {
+        loadingText = 'Загрузка справочников: ${_refTitle(k)}…';
+        notifyListeners();
+      });
+      _reloadRefs();
+      loadingText = fullRegistry ? 'Загрузка реестра ПЛ…' : 'Обновление реестра…';
+      notifyListeners();
+      await sync.pullRegistry(full: fullRegistry);
+      _reloadRegistry();
+      online = true;
+      syncError = null;
+      syncedAt = DateTime.now();
+    } on ApiError catch (e) {
+      _apiFailed(e);
+      rethrow;
+    } finally {
+      loading = false;
+      loadingText = null;
+      notifyListeners();
+    }
+  }
+
+  static String _refTitle(String k) => const {
+        'drivers': 'водители',
+        'cars': 'ТС',
+        'contractors': 'подрядчики',
+        'markas': 'марки',
+        'models': 'виды ТС',
+        'organizations': 'организации',
+        'customers': 'заказчики',
+        'loadingPoints': 'пункты погрузки',
+        'unloadingPoints': 'пункты разгрузки',
+        'cargo': 'грузы',
+        'seasons': 'сезоны',
+      }[k] ??
+      k;
+
+  /// Отправить очередь сейчас (кнопка в окне «Очередь»).
+  Future<void> syncNow() async {
+    try {
+      await _pushAndPull();
+    } on ApiError catch (e) {
+      _apiFailed(e);
+    }
+  }
+
+  // ------------------------------------------------------------ маршруты
+
+  void _loadRoutes() {
+    final raw = db.getJson('routes');
+    routes = raw is List ? [for (final r in raw) RoutePreset.fromJson(Map<String, dynamic>.from(r as Map))] : [];
+    if (routes.isEmpty) {
+      routes = [RoutePreset(key: _uuid.v4(), name: 'Основной маршрут')];
+    }
+  }
+
+  String get currentRouteKey => db.getString('route') ?? routes.first.key;
+  RoutePreset get currentRoute =>
+      routes.firstWhere((r) => r.key == currentRouteKey, orElse: () => routes.first);
+
+  void selectRoute(String key) {
+    db.setString('route', key);
+    notifyListeners();
+  }
+
+  void saveRoute(RoutePreset r) {
+    final i = routes.indexWhere((x) => x.key == r.key);
+    if (i >= 0) {
+      routes[i] = r;
+    } else {
+      routes.add(r);
+    }
+    db.setJson('routes', [for (final x in routes) x.toJson()]);
+    notifyListeners();
+  }
+
+  RoutePreset newRoute() => RoutePreset(key: _uuid.v4(), name: 'Новый маршрут', color: routes.length % 6);
+
+  void deleteRoute(String key) {
+    if (routes.length <= 1) return;
+    routes.removeWhere((r) => r.key == key);
+    db.setJson('routes', [for (final x in routes) x.toJson()]);
+    if (currentRouteKey == key) db.setString('route', null);
+    notifyListeners();
+  }
+
+  /// Тексты маршрута для бланка (из справочников сайта).
+  String routeOrganization(RoutePreset r) => organizations[r.organizationId]?.fullText ?? '';
+  String routeCustomer(RoutePreset r) => customers[r.customerId]?.name ?? '';
+  String routeLoading(RoutePreset r) => loadingPoints[r.loadingPointId]?.name ?? '';
+  String routeUnloading(RoutePreset r) => unloadingPoints[r.unloadingPointId]?.name ?? '';
+  String routeCargo(RoutePreset r) => cargo[r.cargoId]?.name ?? '';
+
+  // ------------------------------------------------------------ настройки
+
+  /// Диспетчер на смене — просто ФИО текстом (не сотрудник сайта). Пишется в каждый выданный ПЛ и на бланк.
+  String get dispatcher => db.getString('dispatcher') ?? '';
+  set dispatcher(String v) {
+    final name = v.trim().replaceAll(RegExp(r'\s+'), ' ');
+    db.transaction(() {
+      db.setString('dispatcher', name.isEmpty ? null : name);
+      if (name.isNotEmpty) {
+        final recent = _savedDispatchers()..removeWhere((n) => norm(n) == norm(name));
+        db.setJson('dispatchers', [name, ...recent].take(15).toList());
+        db.setJson('dispatchers_hidden', (_hiddenDispatchers..remove(norm(name))).toList());
+      }
+    });
+    if (name.isNotEmpty) log.info('Диспетчер на смене: $name');
+    notifyListeners();
+  }
+
+  List<String> _savedDispatchers() {
+    final raw = db.getJson('dispatchers');
+    return raw is List ? [for (final n in raw) if ('$n'.trim().isNotEmpty) '$n'.trim()] : <String>[];
+  }
+
+  /// Диспетчеры для быстрой смены: выбранные на этом ПК, затем встречающиеся в реестре (сначала недавние).
+  List<String> get dispatcherNames {
+    final out = <String>[];
+    final seen = <String>{};
+    void add(String n) {
+      if (n.isNotEmpty && !_hiddenDispatchers.contains(norm(n)) && seen.add(norm(n))) out.add(n);
+    }
+
+    _savedDispatchers().forEach(add);
+    for (final e in registry) {
+      add(e.dispatcher);
+    }
+    return out;
+  }
+
+  Set<String> get _hiddenDispatchers {
+    final raw = db.getJson('dispatchers_hidden');
+    return raw is List ? {for (final n in raw) '$n'} : <String>{};
+  }
+
+  /// Убрать фамилию из списка быстрой смены (в уже выданных ПЛ она остаётся).
+  void forgetDispatcher(String name) {
+    db.transaction(() {
+      db.setJson('dispatchers', _savedDispatchers()..removeWhere((n) => norm(n) == norm(name)));
+      db.setJson('dispatchers_hidden', {..._hiddenDispatchers, norm(name)}.toList());
+    });
+    notifyListeners();
+  }
+
+  /// Папка, куда сохраняются заполненные путевые листы.
+  Future<String> outputDir() async {
+    final custom = db.getString('output_dir');
+    if (custom != null && custom.isNotEmpty) return custom;
+    final docs = await getApplicationDocumentsDirectory();
+    return '${docs.path}${Platform.pathSeparator}Путевые листы';
+  }
+
+  void setOutputDir(String v) {
+    db.setString('output_dir', v.trim().isEmpty ? null : v.trim());
+    notifyListeners();
+  }
+
+  String? get templatePath => db.getString('template_path');
+  void setTemplatePath(String? v) {
+    db.setString('template_path', v == null || v.trim().isEmpty ? null : v.trim());
+    notifyListeners();
+  }
+
+  bool get openAfterCreate => db.getString('open_after_create') != '0';
+  set openAfterCreate(bool v) {
+    db.setString('open_after_create', v ? null : '0');
+    notifyListeners();
+  }
+
+  void setUiScale(double v) {
+    uiScale = v.clamp(0.8, 1.6);
+    db.setString('ui_scale', '$uiScale');
+    notifyListeners();
+  }
+
+  void setServerUrl(String url) {
+    api.baseUrl = url.trim().isEmpty ? defaultServer : url.trim();
+    db.setString('server_url', api.baseUrl == defaultServer ? null : api.baseUrl);
+    notifyListeners();
+  }
+
+  Future<List<int>> templateBytes() async {
+    final p = templatePath;
+    if (p != null) {
+      final f = File(p);
+      if (!f.existsSync()) throw WaybillError('Шаблон не найден: $p');
+      return f.readAsBytes();
+    }
+    final data = await rootBundle.load('assets/shablon.xlsx');
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
+
+  // ------------------------------------------------------------ путевые листы
+
+  /// Следующий номер ПЛ маршрута (по копии реестра, включая неотправленные).
+  int nextNumber(RoutePreset r) => nextPlNumber(registry.map((e) => e.numberPL), r.prefix);
+
+  /// ПЛ с таким номером уже есть в реестре.
+  RegistryEntry? findByNumber(String number) {
+    final n = norm(number);
+    if (n.isEmpty) return null;
+    for (final e in registry) {
+      if (norm(e.numberPL) == n) return e;
+    }
+    return null;
+  }
+
+  /// Найти ПЛ для приёма: точный номер, затем номер с приставкой текущего маршрута, затем по числу.
+  RegistryEntry? findForAcceptance(String input) {
+    final s = input.trim();
+    if (s.isEmpty) return null;
+    return findByNumber(s) ??
+        findByNumber('${currentRoute.prefix}$s') ??
+        (() {
+          final v = int.tryParse(s);
+          if (v == null) return null;
+          for (final e in registry) {
+            final m = RegExp(r'(\d+)\s*$').firstMatch(e.numberPL);
+            if (m != null && int.parse(m.group(1)!) == v) return e;
+          }
+          return null;
+        })();
+  }
+
+  /// История ТС: все его ПЛ, новые сверху (правая колонка на вкладке «Путевой лист»).
+  List<RegistryEntry> carHistory(int carId) => [for (final e in registry) if (e.carId == carId) e];
+
+  /// Создать ПЛ: запись в реестр (сразу в базу ПК и в очередь на сайт) и бланк Excel.
+  /// Возвращает путь к файлу бланка.
+  Future<String> createWaybill(WaybillDraft d) async {
+    final number = d.numberPl.trim();
+    if (number.isEmpty) throw StateError('Укажите номер ПЛ.');
+    if (findByNumber(number) != null) throw StateError('ПЛ $number уже есть в реестре.');
+    final now = DateTime.now();
+    final issued = DateTime(d.dateFrom.year, d.dateFrom.month, d.dateFrom.day, now.hour, now.minute, now.second);
+    final uuid = _uuid.v4();
+    final r = d.route;
+    final body = <String, dynamic>{
+      'client_uuid': uuid,
+      'numberPL': number,
+      'dataPOPL': apiDateTime(issued),
+      'driver': d.driver.id,
+      'driver2': d.driver2?.id,
+      'number': d.car?.id,
+      'pod': d.contractor?.id,
+      'marsh': d.marsh.trim().isEmpty ? null : d.marsh.trim(),
+      'organization': r.organizationId,
+      'customer': r.customerId,
+      'loading_point': r.loadingPointId,
+      'unloading_point': r.unloadingPointId,
+      'gruz': r.cargoId,
+      'season': r.seasonId ?? currentSeasonId(issued),
+      'distance': decimalForApi(d.distance, maxDecimals: 2),
+      'dispatcher': d.dispatcher.trim().isEmpty ? null : d.dispatcher.trim(),
+      if (me?['id'] is int) 'created_by': me!['id'],
+    }..removeWhere((k, v) => v == null);
+
+    // Сначала бланк: если шаблон не открылся, ПЛ в реестр не попадёт.
+    final bytes = fillWaybill(
+      await templateBytes(),
+      WaybillForm(
+        numberPl: number,
+        dateFrom: date(d.dateFrom),
+        dateTo: date(d.dateTo),
+        organization: d.organization,
+        customer: d.customer,
+        loadingPlace: d.loadingPlace,
+        unloadingPlace: d.unloadingPlace,
+        cargo: d.cargo,
+        distance: d.distance,
+        dispatcher: d.dispatcher,
+        brand: d.car == null ? '' : carMarka(d.car!.id),
+        numberCar: d.car?.number ?? '',
+        driverName: titleCase(d.driver.fullName),
+        driverLicense: d.driver.license,
+        snils: d.driver.snils,
+        secondDriverName: d.driver2 == null ? '' : titleCase(d.driver2!.fullName),
+        secondDriverLicense: d.driver2?.license ?? '',
+        secondSnils: d.driver2?.snils ?? '',
+      ),
+    );
+    final dir = Directory(await outputDir());
+    await dir.create(recursive: true);
+    final file = File('${dir.path}${Platform.pathSeparator}${waybillFileName(number, date(d.dateFrom))}');
+    await file.writeAsBytes(bytes, flush: true);
+
+    db.transaction(() {
+      db.putLocalRegistry(uuid, {...body, 'id': null}, pending: true);
+      db.addOutbox('registry_create', uuid, body);
+      db.setJson('print_$uuid', {
+        'organization': d.organization,
+        'customer': d.customer,
+        'loading': d.loadingPlace,
+        'unloading': d.unloadingPlace,
+        'cargo': d.cargo,
+        'distance': d.distance,
+        'dispatcher': d.dispatcher,
+        'date_to': date(d.dateTo),
+      });
+    });
+    log.info('ПЛ $number создан (${d.driver.fullName})');
+    _reloadRegistry();
+    notifyListeners();
+    unawaited(syncNow());
+    if (openAfterCreate) unawaited(openFile(file.path).catchError((_) {}));
+    return file.path;
+  }
+
+  /// Бланк уже выданного ПЛ (повторная печать). Данные маршрута — как при выдаче на этом ПК,
+  /// иначе из справочников сайта.
+  Future<String> reprint(RegistryEntry e) async {
+    final saved = db.getJson('print_${e.uuid}');
+    final p = saved is Map ? Map<String, dynamic>.from(saved) : <String, dynamic>{};
+    final issued = e.issuedAt ?? DateTime.now();
+    String pick(String key, String fallback) => '${p[key] ?? ''}'.isNotEmpty ? '${p[key]}' : fallback;
+    final d1 = e.driverId == null ? null : driverById[e.driverId];
+    final d2 = e.driver2Id == null ? null : driverById[e.driver2Id];
+    final bytes = fillWaybill(
+      await templateBytes(),
+      WaybillForm(
+        numberPl: e.numberPL,
+        dateFrom: date(issued),
+        dateTo: pick('date_to', date(issued.add(Duration(days: currentRoute.validityDays)))),
+        organization: pick('organization', organizations[e.organizationId]?.fullText ?? ''),
+        customer: pick('customer', customers[e.customerId]?.name ?? ''),
+        loadingPlace: pick('loading', loadingPoints[e.loadingPointId]?.name ?? ''),
+        unloadingPlace: pick('unloading', unloadingPoints[e.unloadingPointId]?.name ?? ''),
+        cargo: pick('cargo', cargo[e.cargoId]?.name ?? ''),
+        distance: pick('distance', num2text(e.distance)),
+        dispatcher: pick('dispatcher', e.dispatcher.isNotEmpty ? e.dispatcher : dispatcher),
+        brand: carMarka(e.carId),
+        numberCar: carNumber(e.carId),
+        driverName: titleCase(d1?.fullName ?? ''),
+        driverLicense: d1?.license ?? '',
+        snils: d1?.snils ?? '',
+        secondDriverName: titleCase(d2?.fullName ?? ''),
+        secondDriverLicense: d2?.license ?? '',
+        secondSnils: d2?.snils ?? '',
+      ),
+    );
+    final dir = Directory(await outputDir());
+    await dir.create(recursive: true);
+    final file = File('${dir.path}${Platform.pathSeparator}${waybillFileName(e.numberPL, date(issued))}');
+    await file.writeAsBytes(bytes, flush: true);
+    await openFile(file.path);
+    return file.path;
+  }
+
+  /// Приём ПЛ или правка уже сданного: изменения сразу в базе ПК и в очереди на сайт.
+  void accept(RegistryEntry e, Acceptance a) {
+    final patch = <String, dynamic>{
+      'numberTN': a.numberTN.trim().isEmpty ? null : a.numberTN.trim(),
+      'loading_time': a.loadingDate == null ? null : apiDateTime(a.loadingDate!),
+      'unloading_time': a.unloadingDate == null ? null : apiDateTime(a.unloadingDate!),
+      'tonn': a.tonn,
+      'comment': a.comment.trim().isEmpty ? null : a.comment.trim(),
+      if (a.returnedAt != null) 'dataSDPL': apiDateTime(a.returnedAt!),
+    };
+    editRegistry(e, patch);
+    log.info('ПЛ ${e.numberPL} принят');
+  }
+
+  /// Изменить поля ПЛ (приём, исправление водителя/ТС/номера).
+  void editRegistry(RegistryEntry e, Map<String, dynamic> patch) {
+    if (patch.isEmpty) return;
+    db.transaction(() {
+      final current = db.registryByUuid(e.uuid) ?? e;
+      db.putLocalRegistry(e.uuid, {...current.data, ...patch}, pending: true);
+      final queued = db.outboxFor(e.uuid);
+      final last = queued.lastOrNull;
+      if (last != null && last.op == 'registry_create' && queued.length == 1) {
+        // ПЛ ещё не создан на сайте — правка вливается в само создание (и снимает прошлую ошибку).
+        db.outboxUpdate(last.seq, {...last.body, ...patch}..removeWhere((k, v) => v == null));
+        db.setRegistryState(e.uuid, pending: true);
+      } else if (last != null && last.op == 'registry_patch') {
+        // Неотправленная правка того же ПЛ — объединяем, чтобы не копить очередь.
+        db.outboxUpdate(last.seq, {...last.body, ...patch});
+        db.setRegistryState(e.uuid, pending: true);
+      } else {
+        db.addOutbox('registry_patch', e.uuid, patch);
+      }
+    });
+    _reloadRegistry();
+    notifyListeners();
+    unawaited(syncNow());
+  }
+
+  // ------------------------------------------------------------ очередь
+
+  List<OutboxItem> get outbox => db.outbox();
+
+  void retryOutbox(OutboxItem item) {
+    db.transaction(() {
+      db.outboxRetry(item.seq);
+      db.setRegistryState(item.ref, pending: true);
+    });
+    notifyListeners();
+    unawaited(syncNow());
+  }
+
+  /// Отменить неотправленную запись. Для нового ПЛ — убрать его и из копии реестра.
+  void cancelOutbox(OutboxItem item) {
+    db.transaction(() {
+      db.outboxDone(item.seq);
+      if (item.op == 'registry_create') {
+        for (final rest in db.outboxFor(item.ref)) {
+          db.outboxDone(rest.seq);
+        }
+        db.deleteRegistry(item.ref);
+      } else if (db.outboxFor(item.ref).isEmpty) {
+        db.setRegistryState(item.ref, pending: false);
+        // Правка отменена — при следующей сверке вернутся данные сайта.
+        db.setString('reg_full_at', null);
+      }
+    });
+    _reloadRegistry();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ водители, ТС, подрядчики (только со связью)
+
+  Future<Driver> saveDriver(int? id, Map<String, dynamic> fields) async {
+    final r = id == null ? await api.post('drivers/', fields) : await api.patch('drivers/$id/', fields);
+    db.putRef(RefKind.drivers, r.map);
+    _reloadRefs();
+    notifyListeners();
+    log.info('Водитель ${id == null ? 'добавлен' : 'изменён'}: ${r.map['id']}');
+    return Driver(r.map);
+  }
+
+  Future<Car> saveCar(int? id, Map<String, dynamic> fields) async {
+    final r = id == null ? await api.post('cars/', fields) : await api.patch('cars/$id/', fields);
+    db.putRef(RefKind.cars, r.map);
+    _reloadRefs();
+    notifyListeners();
+    return Car(r.map);
+  }
+
+  Future<Contractor> saveContractor(int? id, Map<String, dynamic> fields) async {
+    final r = id == null ? await api.post('podryads/', fields) : await api.patch('podryads/$id/', fields);
+    db.putRef(RefKind.contractors, r.map);
+    _reloadRefs();
+    notifyListeners();
+    log.info('Подрядчик ${id == null ? 'добавлен' : 'изменён'}: ${r.map['id']}');
+    return Contractor(r.map);
+  }
+
+  // ------------------------------------------------------------ отчёт
+
+  List<RouteReport> reports({required int shift, DateTime? now, List<RoutePreset>? only}) {
+    final t = now ?? DateTime.now();
+    return [for (final r in only ?? routes) buildReport(r, registry, shift: shift, now: t)];
+  }
+
+  // ------------------------------------------------------------ обновление программы
+
+  late final updater = Updater(
+    client: http_,
+    downloadDir: Directory('${dataDir.path}${Platform.pathSeparator}updates'),
+  );
+
+  UpdateInfo? update;
+  String? updateError;
+  bool updateChecking = false;
+  bool updateInstalling = false;
+  double? updateProgress;
+  DateTime? updateCheckedAt;
+  DateTime? _nextUpdateCheck;
+
+  bool get updateRequired => update?.requiredFor(appVersion) ?? false;
+
+  String get updateUrl => db.getString('update_url') ?? defaultUpdateUrl;
+  String get defaultUpdateUrl => '${serverUrl.trim().replaceAll(RegExp(r'/+$'), '')}/downloads/post/latest.json';
+
+  void setUpdateUrl(String url) {
+    final v = url.trim();
+    db.setString('update_url', v.isEmpty || v == defaultUpdateUrl ? null : v);
+    update = null;
+    notifyListeners();
+    unawaited(checkUpdate());
+  }
+
+  /// Проверка раз в 6 часов (при ошибке — через 30 минут).
+  Future<void> checkUpdate() async {
+    if (updateChecking || updateInstalling) return;
+    updateChecking = true;
+    notifyListeners();
+    var retry = const Duration(hours: 6);
+    try {
+      final found = await updater.check(Uri.parse(updateUrl), appVersion);
+      if (found != null && found.version != update?.version) {
+        log.info('Доступно обновление ${found.version}${found.requiredFor(appVersion) ? ' (обязательное)' : ''}');
+      }
+      update = found;
+      updateError = null;
+    } on UpdateError catch (e) {
+      updateError = e.message;
+      retry = const Duration(minutes: 30);
+    } catch (e) {
+      log.error('Проверка обновлений', e);
+      updateError = 'Не удалось проверить обновления';
+      retry = const Duration(minutes: 30);
+    } finally {
+      updateChecking = false;
+      updateCheckedAt = DateTime.now();
+      _nextUpdateCheck = DateTime.now().add(retry);
+      notifyListeners();
+    }
+  }
+
+  /// Скачать, проверить, отправить очередь и запустить тихую установку; программа закрывается.
+  Future<void> installUpdate() async {
+    final u = update;
+    if (u == null || updateInstalling) return;
+    updateInstalling = true;
+    updateError = null;
+    updateProgress = 0;
+    notifyListeners();
+    try {
+      final file = await updater.download(u, progress: (got, total) {
+        final p = total == 0 ? 0.0 : got / total;
+        if (p - (updateProgress ?? 0) >= 0.01 || got == total) {
+          updateProgress = p;
+          notifyListeners();
+        }
+      });
+      try {
+        await sync.push();
+      } catch (_) {
+        // Очередь хранится в базе и уйдёт после обновления.
+      }
+      final sep = Platform.pathSeparator;
+      await updater.install(file, logPath: '${dataDir.path}${sep}logs${sep}update.log');
+      log.info('Установка обновления ${u.version}');
+      db.close();
+      exit(0);
+    } on UpdateError catch (e) {
+      updateError = e.message;
+    } catch (e) {
+      log.error('Обновление', e);
+      updateError = 'Не удалось установить обновление';
+    }
+    updateInstalling = false;
+    updateProgress = null;
+    notifyListeners();
+  }
+}

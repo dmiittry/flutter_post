@@ -1,0 +1,177 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../core/controller.dart';
+import '../core/format.dart';
+import 'contractors_page.dart';
+import 'dispatcher_dialog.dart';
+import 'drivers_page.dart';
+import 'queue_dialog.dart';
+import 'registry_page.dart';
+import 'report_page.dart';
+import 'settings_page.dart';
+import 'theme.dart';
+import 'update.dart';
+import 'waybill_page.dart';
+import 'widgets.dart';
+
+/// Главное окно: вкладки слева, сверху — связь с сайтом, очередь и обновление.
+class HomeShell extends StatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _Tab {
+  const _Tab(this.title, this.icon, this.page);
+  final String title;
+  final IconData icon;
+  final Widget page;
+}
+
+class _HomeShellState extends State<HomeShell> {
+  int index = 0;
+  late final AppController app = context.read<AppController>();
+
+  static const tabs = [
+    _Tab('Путевой лист', Icons.note_add_outlined, WaybillPage()),
+    _Tab('Реестр ПЛ', Icons.table_rows_outlined, RegistryPage()),
+    _Tab('Водители', Icons.badge_outlined, DriversPage()),
+    _Tab('Подрядчики', Icons.business_outlined, ContractorsPage()),
+    _Tab('ТС', Icons.local_shipping_outlined, CarsPage()),
+    _Tab('Отчёт', Icons.summarize_outlined, ReportPage()),
+    _Tab('Настройки', Icons.settings_outlined, SettingsPage()),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    app.notices.addListener(_notice);
+  }
+
+  @override
+  void dispose() {
+    app.notices.removeListener(_notice);
+    super.dispose();
+  }
+
+  void _notice() {
+    final n = app.notices.value;
+    if (n == null || !mounted) return;
+    toast(context, n);
+    app.notices.value = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    return Scaffold(
+      body: Row(children: [
+        NavigationRail(
+          backgroundColor: C.surface,
+          selectedIndex: index,
+          labelType: NavigationRailLabelType.all,
+          indicatorColor: C.goldSoft,
+          minWidth: 92,
+          leading: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: C.graphite, borderRadius: BorderRadius.circular(12)),
+              child: const Icon(Icons.assignment_outlined, color: C.gold),
+            ),
+          ),
+          destinations: [
+            for (final t in tabs)
+              NavigationRailDestination(icon: Icon(t.icon), label: Text(t.title, textAlign: TextAlign.center)),
+          ],
+          onDestinationSelected: (i) => setState(() => index = i),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(
+          child: Column(children: [
+            _TopBar(title: tabs[index].title),
+            if (app.needLogin)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                child: Banner2(
+                  'Сайт не принял пароль: ${app.syncError ?? ''} Записи сохраняются и ждут в очереди.',
+                  color: C.bad,
+                  bg: C.badSoft,
+                  icon: Icons.lock_outline,
+                  action: TextButton(onPressed: app.logout, child: const Text('Войти снова')),
+                ),
+              ),
+            if (app.loading)
+              const LinearProgressIndicator(minHeight: 2)
+            else
+              const SizedBox(height: 2),
+            Expanded(child: IndexedStack(index: index, children: [for (final t in tabs) t.page])),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({required this.title});
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    final queued = app.outboxCount;
+    final errors = app.outboxErrors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+      child: Row(children: [
+        Expanded(child: Text(title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800))),
+        if (app.loading && app.loadingText != null)
+          Pill(app.loadingText!, color: C.info, bg: C.infoSoft, icon: Icons.sync)
+        else if (app.online)
+          Pill('На связи${app.syncedAt == null ? '' : ' · ${time(app.syncedAt)}'}',
+              color: C.ok, bg: C.okSoft, icon: Icons.cloud_done_outlined)
+        else
+          Pill(app.syncError ?? 'Нет связи', color: C.warn, bg: C.warnSoft, icon: Icons.cloud_off_outlined),
+        const SizedBox(width: 10),
+        OutlinedButton.icon(
+          style: errors > 0 ? OutlinedButton.styleFrom(foregroundColor: C.bad, side: const BorderSide(color: C.bad)) : null,
+          onPressed: () => showQueueDialog(context),
+          icon: Icon(errors > 0 ? Icons.error_outline : Icons.outbox_outlined),
+          label: Text(queued == 0 ? 'Очередь' : 'Очередь: $queued'),
+        ),
+        const SizedBox(width: 8),
+        IconButton(
+          tooltip: 'Обновить справочники и реестр',
+          onPressed: app.loading
+              ? null
+              : () async {
+                  try {
+                    await app.refreshAll();
+                    if (context.mounted) toast(context, 'Справочники и реестр обновлены.');
+                  } catch (e) {
+                    if (context.mounted) toast(context, errorText(e), error: true);
+                  }
+                },
+          icon: const Icon(Icons.refresh),
+        ),
+        const UpdateButton(),
+        const SizedBox(width: 12),
+        Tooltip(
+          message: 'Сменить диспетчера (вход на сайт: ${app.userName})',
+          child: OutlinedButton.icon(
+            style: app.dispatcher.isEmpty
+                ? OutlinedButton.styleFrom(foregroundColor: C.warn, side: const BorderSide(color: C.warn), backgroundColor: C.warnSoft)
+                : null,
+            onPressed: () => showDispatcherDialog(context),
+            icon: const Icon(Icons.headset_mic_outlined, size: 20),
+            label: Text(app.dispatcher.isEmpty ? 'Укажите диспетчера' : app.dispatcher),
+          ),
+        ),
+      ]),
+    );
+  }
+}

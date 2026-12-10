@@ -1,0 +1,38 @@
+name: agroup_post
+description: "Пост А-Групп — путевые листы, реестр, водители и подрядчики"
+publish_to: 'none'
+
+# Версия программы. Меняется командой: dart run tool/bump.dart 1.0.1 "Что изменилось"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  http: ^1.6.0
+  provider: ^6.1.5+1
+  uuid: ^4.6.0
+  intl: ^0.20.3
+  path_provider: ^2.1.6
+  ffi: ^2.2.0
+  sqlite3: ^3.9.3
+  crypto: ^3.0.8
+  cryptography: ^2.9.0
+  archive: ^4.0.7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    # Шаблон путевого листа (из программы «Пост»): метки {number_pl}, {driver_name} и т.д.
+    - assets/shablon.xlsx

@@ -1,0 +1,61 @@
+name: Windows — тесты и установщик (проверка)
+
+# Только проверка: тесты и сборка установщика на чистой Windows (артефакт).
+# Выпуск обновления и выкладка на сервер — с компьютера Windows командой release.cmd.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Версия (pubspec.yaml и appVersion в программе должны совпадать)
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          $c = (Select-String -Path lib/core/controller.dart -Pattern "^const appVersion = '([0-9.]+)'").Matches[0].Groups[1].Value
+          if ($v -ne $c) { Write-Error "pubspec.yaml: $v, appVersion в lib/core/controller.dart: $c"; exit 1 }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - name: Тесты (логика, очередь без связи, бланк ПЛ, отчёт, обновления)
+        run: flutter test
+
+      - run: flutter build windows --release
+
+      - name: Библиотеки Visual C++ рядом с программой (для чистой Windows)
+        shell: pwsh
+        run: |
+          $dst = "build\windows\x64\runner\Release"
+          foreach ($f in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            Copy-Item "C:\Windows\System32\$f" $dst
+          }
+
+      - name: Установщик (Inno Setup)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.version.outputs.version }}" installer\post.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: post-agroup-setup
+          path: installer/Output/*.exe
+          if-no-files-found: error

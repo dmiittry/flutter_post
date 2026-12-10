@@ -1,0 +1,167 @@
+// Все вкладки и окна программы с данными: отрисовываются без ошибок вёрстки.
+// Снимки в PNG (посмотреть вёрстку без запуска на Windows): SCREENS_DIR=/путь flutter test test/screens_test.dart
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:agroup_post/core/api.dart';
+import 'package:agroup_post/core/controller.dart';
+import 'package:agroup_post/core/db.dart';
+import 'package:agroup_post/core/models.dart';
+import 'package:agroup_post/main.dart';
+import 'package:agroup_post/ui/contractors_page.dart';
+import 'package:agroup_post/ui/drivers_page.dart';
+import 'package:agroup_post/ui/home.dart';
+import 'package:agroup_post/ui/queue_dialog.dart';
+import 'package:agroup_post/ui/registry_page.dart';
+import 'package:agroup_post/ui/settings_page.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import 'fake_site.dart';
+
+Future<void> _font(String family, List<String> files) async {
+  final loader = FontLoader(family);
+  for (final f in files) {
+    final file = File(f);
+    if (file.existsSync()) loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+  }
+  await loader.load();
+}
+
+void main() {
+  final out = Platform.environment['SCREENS_DIR'];
+
+  testWidgets('экраны', (tester) async {
+    final rootKey = GlobalKey();
+    final flutterRoot = Platform.environment['FLUTTER_ROOT'] ?? '/Users/agroup/Documents/flutter';
+    const sys = '/System/Library/Fonts/Supplemental';
+    await tester.runAsync(() async {
+      await initializeDateFormatting('ru');
+      for (final family in ['Segoe UI', 'Arial', 'Roboto']) {
+        await _font(family, ['$sys/Arial.ttf', '$sys/Arial Bold.ttf']);
+      }
+      await _font('MaterialIcons', ['$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf']);
+    });
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    tester.view.devicePixelRatio = 1;
+
+    final dir = (await tester.runAsync(() => Directory.systemTemp.createTemp('post_screens_')))!;
+    final site = FakeSite();
+    final now = DateTime.now();
+    String at(int daysAgo, int hour) => apiDateTimeLocal(now.subtract(Duration(days: daysAgo)), hour);
+    site.registry.addAll([
+      {'id': 1, 'numberPL': 'НГОК-120', 'dispatcher': 'Николаева С.С.', 'driver': 1, 'number': 10, 'pod': 100, 'marsh': 'НГОК-Нежданка', 'loading_point': 7, 'unloading_point': 8,
+        'dataPOPL': at(3, 9), 'dataSDPL': at(1, 18), 'numberTN': 'Т_12/26_501', 'tonn': '40.500', 'fuel_consumption': '310.00', 'updated_at': at(1, 18)},
+      {'id': 2, 'numberPL': 'НГОК-121', 'driver': 2, 'number': 11, 'marsh': 'НГОК-Нежданка', 'loading_point': 7, 'unloading_point': 8,
+        'dataPOPL': at(0, 9), 'updated_at': at(0, 9)},
+    ]);
+    final app = AppController.test(LocalDb.memory(), site.client, dir);
+    app.api.credentials = const Credentials.token('test');
+    app.me = {'id': 3, 'username': 'dispatcher', 'first_name': 'Диспетчер'};
+    app.setOutputDir(dir.path);
+    app.dispatcher = 'Софронов В.Д.';
+    app.openAfterCreate = false;
+    final route = RoutePreset(key: 'ngok', name: 'НГОК-Нежданка', prefix: 'НГОК-', ttnPrefix: 'Т_', marsh: 'НГОК-Нежданка',
+        loadingPointId: 7, unloadingPointId: 8, cargoId: 9, distance: '120');
+    app.saveRoute(route);
+    app.saveRoute(RoutePreset(key: 'ykt', name: 'Якутск', prefix: 'ЯК-', color: 2));
+    app.selectRoute('ngok');
+    await tester.runAsync(() => app.refreshAll(fullRegistry: true));
+    site.offline = true;
+
+    Future<void> shot(String name) async {
+      await tester.pumpAndSettle();
+      if (out == null) return;
+      final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(rootKey));
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory(out).create(recursive: true);
+        await File('$out/$name.png').writeAsBytes(png!.buffer.asUint8List());
+      });
+    }
+
+    await tester.pumpWidget(RepaintBoundary(key: rootKey, child: ChangeNotifierProvider.value(value: app, child: const PostApp())));
+    await shot('01_putevoy');
+    expect(find.text('НГОК-122'), findsOneWidget); // следующий номер маршрута
+
+    await tester.enterText(find.widgetWithText(TextField, 'ФИО или номер машины'), 'h144');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await shot('02_putevoy_voditel');
+    expect(find.textContaining('ИП Иванов'), findsWidgets);
+
+    await tester.tap(find.text('Реестр ПЛ'));
+    await shot('03_reestr');
+    expect(find.text('НГОК-121'), findsWidgets);
+    final reg = tester.state<AcceptancePanelState>(find.byType(AcceptancePanel));
+    reg.open(app.registry.firstWhere((e) => e.numberPL == 'НГОК-121'));
+    await shot('04_priem');
+
+    final ctx = tester.element(find.byType(HomeShell));
+    showRegistryCard(ctx, app.registry.first);
+    await shot('05_kartochka');
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Софронов В.Д.').first);
+    await shot('05b_dispetcher');
+    await tester.tap(find.text('Николаева С.С.').last);
+    await tester.pumpAndSettle();
+    expect(app.dispatcher, 'Николаева С.С.');
+
+    await tester.tap(find.text('Водители'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Иванов Иван Иванович').first);
+    await shot('06_voditeli');
+    showDriverDialog(ctx, app.driverById[1]);
+    await shot('07_voditel_pravka');
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Подрядчики'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ИП Иванов').first);
+    await shot('08_podryadchiki');
+    showContractorDialog(ctx, null);
+    await shot('09_podryadchik_novyy');
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('ТС'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Н144НО14').first);
+    await shot('10_ts');
+    showCarDialog(ctx, app.carById[10]);
+    await shot('11_ts_pravka');
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Отчёт'));
+    await shot('12_otchet');
+    expect(find.textContaining('Выдано путёвок'), findsWidgets);
+
+    await tester.tap(find.text('Настройки'));
+    await shot('13_nastroyki');
+    showRouteDialog(ctx, app.currentRoute.copy());
+    await shot('14_marshrut');
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+
+    // Без связи: ПЛ ждёт в очереди.
+    app.accept(app.registry.firstWhere((e) => e.numberPL == 'НГОК-121'), Acceptance(numberTN: 'Т_12/26_502', tonn: '39'));
+    await tester.runAsync(() => app.syncNow());
+    showQueueDialog(ctx);
+    await shot('15_ochered');
+    expect(find.textContaining('Приём ПЛ НГОК-121'), findsOneWidget);
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+  });
+}
+
+String apiDateTimeLocal(DateTime day, int hour) =>
+    '${day.year.toString().padLeft(4, '0')}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}T${hour.toString().padLeft(2, '0')}:00:00';
