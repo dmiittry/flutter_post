@@ -1,15 +1,17 @@
-name: Windows — тесты и установщик (проверка)
+name: Windows — тесты и установщик
 
-# Только проверка: тесты и сборка установщика на чистой Windows (артефакт).
-# Выпуск обновления и выкладка на сервер — с компьютера Windows командой release.cmd.
+# Каждый push в main: тесты и сборка установщика на чистой Windows (артефакт).
+# Метка версии v1.2.3 (её ставит ./publish.sh): то же + выпуск на GitHub Releases с установщиком,
+# откуда publish.sh забирает его, подписывает и выкладывает на сервер.
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -59,3 +61,16 @@ jobs:
           name: post-agroup-setup
           path: installer/Output/*.exe
           if-no-files-found: error
+
+      - name: Выпуск на GitHub (только для метки версии)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $v = "${{ steps.version.outputs.version }}"
+          if ($tag -ne "v$v") { Write-Error "Метка $tag не совпадает с версией $v в pubspec.yaml"; exit 1 }
+          $notes = (Get-Content installer/release.json -Raw -Encoding UTF8 | ConvertFrom-Json).notes
+          gh release create $tag "installer/Output/post-agroup-setup-$v.exe" --title "Пост А-Групп $v" --notes "$notes"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

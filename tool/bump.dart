@@ -46,7 +46,7 @@ void main(List<String> args) {
   stdout.writeln('Версия $old → $version (сборка $build).');
   stdout.writeln('Описание: ${release['notes']}');
   stdout.writeln('Обязательна для версий ниже: ${release['min_version']}');
-  stdout.writeln('Дальше: git commit -am "Версия $version" && git push, затем на Windows: git pull и release.cmd');
+  stdout.writeln('Дальше: ./publish.sh (или на Windows: git commit, git push, release.cmd)');
 }
 
 int _cmp(String a, String b) {

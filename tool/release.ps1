@@ -139,7 +139,7 @@ $target = "$DeployUser@${DeployHost}"
 # Сначала под временными именами, затем одно переименование: программы не увидят недокачанный файл.
 Run scp ($ssh + @($exe, "${target}:$DeployPath/$exeName.part"))
 Run scp ($ssh + @('installer\Output\latest.json', "${target}:$DeployPath/latest.json.part"))
-Run ssh ($ssh + @($target, "mv '$DeployPath/$exeName.part' '$DeployPath/$exeName' && mv '$DeployPath/latest.json.part' '$DeployPath/latest.json'"))
+Run ssh ($ssh + @($target, "cd '$DeployPath' && mv '$exeName.part' '$exeName' && cp '$exeName' post-agroup-setup.exe.part && mv post-agroup-setup.exe.part post-agroup-setup.exe && mv latest.json.part latest.json"))
 
 Step 'Проверка'
 $published = Invoke-RestMethod -Uri "$PublicUrl/latest.json?t=$([DateTimeOffset]::Now.ToUnixTimeSeconds())" -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 20

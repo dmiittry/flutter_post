@@ -35,22 +35,35 @@
 `%APPDATA%\A-Group\Post A-Group\`: `post.sqlite3` — копия реестра, справочники, очередь, маршруты; `logs\post.log` — журнал.
 Путевые листы — в `Документы\Путевые листы` (папка меняется в «Настройках»). При удалении программы данные остаются.
 
-## Сборка и выпуск
+## Установить на Windows
 
-Как у программы заправки (`../../gsm_app/README.md`): собрать можно только на Windows (Flutter 3.50, Visual Studio 2022 с C++, Inno Setup 6).
+Скачать и запустить: **https://agroup14.ru/downloads/post/post-agroup-setup.exe** (всегда последняя версия).
+Если Windows пишет «Windows защитила ваш компьютер» — «Подробнее» → «Выполнить в любом случае». Права администратора не нужны.
+Дальше программа обновляется сама: проверяет сервер раз в 6 часов и по кнопке «Проверить обновления» в «Настройках».
 
-1. На Mac: `dart run tool/bump.dart 1.0.1 "Что изменилось"` (с `--min 1.0.1` — обязательное обновление), закоммитить и отправить.
-2. На Windows: `git pull`, затем `release.cmd` (`-NoUpload` — только собрать в `installer\Output`, `-SkipTests`, `-Force`).
+## Выпустить новую версию (с Mac, одна команда)
 
-Нужно на компьютере выпуска: `%USERPROFILE%\.agroup-post-update-key` (ключ подписи, копия с Mac `~/.agroup-post-update-key`)
-и `%USERPROFILE%\.ssh\gsm_deploy` (тот же SSH-ключ выкладки, что у заправки).
+```bash
+./publish.sh 1.0.1 "Что изменилось"
+```
 
-### Один раз настроить сервер (ещё не сделано)
+Скрипт поднимает версию, прогоняет тесты, делает коммит и метку `v1.0.1`, отправляет на GitHub;
+GitHub собирает установщик на Windows (10–15 минут, видно на вкладке Actions); скрипт дожидается его,
+подписывает ключом `~/.agroup-post-update-key` и выкладывает на сервер ключом `~/.ssh/gsm_deploy` в `/var/www/post-updates`.
+`--min 1.0.1` в конце — обязательное обновление для версий ниже. `./publish.sh` без версии — выложить текущую.
 
-- папка `/var/www/post-updates`, владелец — `gsm-deploy`;
-- в nginx: `location ^~ /downloads/post/ { alias /var/www/post-updates/; add_header Cache-Control no-cache; }`.
+Запасной путь — с Windows-ПК с Flutter 3.50, Visual Studio 2022 (C++) и Inno Setup 6: `release.cmd`
+(нужны те же ключи в `%USERPROFILE%\.agroup-post-update-key` и `%USERPROFILE%\.ssh\gsm_deploy`).
 
-Программа проверяет `https://agroup14.ru/downloads/post/latest.json` раз в 6 часов и по кнопке в «Настройках».
+## Запустить из исходников на Windows (для разработки)
+
+Нужны Git, Flutter 3.50 и Visual Studio 2022 с «Разработка классических приложений на C++».
+
+```bash
+git clone https://github.com/dmiittry/flutter_post.git
+cd flutter_post
+flutter run -d windows
+```
 
 ## Тесты
 
