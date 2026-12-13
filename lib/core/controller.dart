@@ -849,6 +849,45 @@ class AppController extends ChangeNotifier {
     unawaited(syncNow());
   }
 
+  /// Отправить сданные ПЛ в город пачкой (или снять отметку — cancel): сразу в базе ПК,
+  /// на сайт — одним запросом из очереди. У каждого ПЛ в «Отправке» дописывается строка истории.
+  /// Возвращает, сколько ПЛ отмечено (не сданные и уже отправленные пропускаются).
+  int sendToCity(Iterable<RegistryEntry> list, {String comment = '', bool cancel = false}) {
+    final picked = [
+      for (final e in list)
+        if (cancel ? e.sent : (e.returned && !e.sent)) db.registryByUuid(e.uuid) ?? e,
+    ];
+    if (picked.isEmpty) return 0;
+    final now = DateTime.now();
+    final at = DateTime(now.year, now.month, now.day, now.hour, now.minute, now.second);
+    final line = sendToCityLine(at, dispatcher: dispatcher, comment: comment, cancel: cancel);
+    db.transaction(() {
+      for (final e in picked) {
+        final info = e.dispatchInfo;
+        db.putLocalRegistry(
+            e.uuid,
+            {
+              ...e.data,
+              'sent_to_city_at': cancel ? null : apiDateTime(at),
+              'dispatch_info': info.isEmpty ? line : '$info\n$line',
+            },
+            pending: true);
+      }
+      db.addOutbox('registry_send_city', 'batch:${_uuid.v4()}', {
+        'uuids': [for (final e in picked) e.uuid],
+        'comment': comment.trim(),
+        'dispatcher': dispatcher,
+        'sent_at': apiDateTime(at),
+        if (cancel) 'cancel': true,
+      });
+    });
+    log.info('${cancel ? 'Снята отправка' : 'Отправлены в город'}: ${picked.map((e) => e.numberPL).join(', ')}');
+    _reloadRegistry();
+    notifyListeners();
+    unawaited(syncNow());
+    return picked.length;
+  }
+
   // ------------------------------------------------------------ очередь
 
   List<OutboxItem> get outbox => db.outbox();
@@ -856,7 +895,9 @@ class AppController extends ChangeNotifier {
   void retryOutbox(OutboxItem item) {
     db.transaction(() {
       db.outboxRetry(item.seq);
-      db.setRegistryState(item.ref, pending: true);
+      for (final ref in item.registryRefs) {
+        db.setRegistryState(ref, pending: true);
+      }
     });
     notifyListeners();
     unawaited(syncNow());
@@ -871,6 +912,13 @@ class AppController extends ChangeNotifier {
           db.outboxDone(rest.seq);
         }
         db.deleteRegistry(item.ref);
+      } else if (item.op == 'registry_send_city') {
+        // Отправка пачкой отменена — отметки вернутся с сайта при сверке.
+        for (final ref in item.registryRefs) {
+          if (db.outboxFor(ref).isEmpty) db.setRegistryState(ref, pending: false);
+        }
+        db.setString('reg_full_at', null);
+        db.setString('reg_cursor', null);
       } else if (db.outboxFor(item.ref).isEmpty) {
         db.setRegistryState(item.ref, pending: false);
         // Правка отменена — при следующей сверке вернутся данные сайта.

@@ -135,6 +135,13 @@ class RegistryEntry {
   int? get carId => _id(data['number']);
   String get marsh => _s(data['marsh']).trim();
 
+  /// Отправлен в город (диспетчер отправил сданный ПЛ пачкой).
+  DateTime? get sentAt => parseTime(data['sent_to_city_at']);
+  bool get sent => sentAt != null;
+
+  /// «Отправка»: история строками — сдал водитель, отправлен в город, отмена.
+  String get dispatchInfo => _s(data['dispatch_info']).trim();
+
   /// Кто выдал ПЛ (текст).
   String get dispatcher => _s(data['dispatcher']).trim();
   String get numberTN => _s(data['numberTN']).trim();
@@ -274,6 +281,17 @@ int nextPlNumber(Iterable<String> numbers, String prefix) {
     if (v != null && v > max) max = v;
   }
   return max + 1;
+}
+
+/// Строка истории отправки — так же её пишет сайт (api.views.RegistryViewSet.send_to_city):
+/// «13.12.2026 14:05 Отправлен в город (Софронов В.Д.): пачка 5».
+String sendToCityLine(DateTime at, {String dispatcher = '', String comment = '', bool cancel = false}) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  final who = dispatcher.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).join(' ');
+  final text = comment.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).join(' ');
+  return '${two(at.day)}.${two(at.month)}.${at.year} ${two(at.hour)}:${two(at.minute)} '
+      '${cancel ? 'Отправка в город отменена' : 'Отправлен в город'}'
+      '${who.isEmpty ? '' : ' ($who)'}${text.isEmpty ? '' : ': $text'}';
 }
 
 /// Номер ТТН как в старой программе: «1234» → «Т_09/25_1234» (месяц и год погрузки).

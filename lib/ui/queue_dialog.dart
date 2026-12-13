@@ -19,6 +19,8 @@ class _QueueDialog extends StatelessWidget {
     return switch (i.op) {
       'registry_create' => 'Новый ПЛ $n',
       'registry_patch' => const ['dataSDPL', 'numberTN', 'tonn'].any(i.body.containsKey) ? 'Приём ПЛ $n' : 'Изменение ПЛ $n',
+      'registry_send_city' => '${i.body['cancel'] == true ? 'Снять отправку' : 'Отправка в город'}: '
+          '${i.registryRefs.map((u) => app.db.registryByUuid(u)?.numberPL ?? '?').join(', ')}',
       _ => i.op,
     };
   }

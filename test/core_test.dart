@@ -304,6 +304,51 @@ void main() {
       expect(site.registry.where((r) => r['season'] == 2).map((r) => r['numberPL']), ['ПТ-Р-1', 'ПТ-Р-2']);
     });
 
+    test('отправка в город пачкой: только сданные, без связи — в очередь, один запрос, история', () async {
+      app.dispatcher = 'Софронов В.Д.';
+      final route = app.currentRoute;
+      site.offline = true;
+      await app.createWaybill(draft(route, '1'));
+      await app.createWaybill(draft(route, '2', driverId: 2));
+      await app.createWaybill(draft(route, '3'));
+      final byNo = {for (final e in app.registry) e.numberPL: e};
+      app.accept(byNo['1']!, Acceptance(numberTN: '5', returnedAt: DateTime(2026, 12, 10, 9)));
+      app.accept(byNo['2']!, Acceptance(numberTN: '6', returnedAt: DateTime(2026, 12, 10, 10)));
+      await pumpEventQueue();
+
+      // ПЛ 3 не сдан — пропускается.
+      final n = app.sendToCity(app.registry, comment: 'пачка 5, с Петровым');
+      expect(n, 2);
+      final sent = app.registry.where((e) => e.sent).map((e) => e.numberPL).toList()..sort();
+      expect(sent, ['1', '2']);
+      expect(app.registry.firstWhere((e) => e.numberPL == '1').dispatchInfo, contains('Отправлен в город (Софронов В.Д.): пачка 5, с Петровым'));
+      expect(app.outbox.last.op, 'registry_send_city');
+      expect(app.sendToCity(app.registry), 0); // уже отправлены
+
+      site.offline = false;
+      site.requests.clear();
+      await app.syncNow();
+      expect(app.outbox, isEmpty);
+      // Пачка — одним запросом на сайт, без правки каждого ПЛ (повтор той же пачки сайт не дублирует).
+      expect(site.requests.where((r) => r.contains('send-to-city')), everyElement('POST registries/send-to-city/'));
+      expect(site.requests.where((r) => r.startsWith('PATCH')), isEmpty);
+      final onSite = {for (final r in site.registry) r['numberPL']: r};
+      expect(onSite['1']!['sent_to_city_at'], isNotNull);
+      expect(onSite['3']!['sent_to_city_at'], isNull);
+      expect('${onSite['2']!['dispatch_info']}'.split('\n'), hasLength(1));
+      expect('Отправлен в город'.allMatches('${onSite['1']!['dispatch_info']}'), hasLength(1));
+      final e1 = app.registry.firstWhere((e) => e.numberPL == '1');
+      expect(e1.pending, isFalse);
+      expect(e1.sent, isTrue);
+
+      // Отмена — тоже строкой в истории.
+      app.sendToCity([e1], cancel: true, comment: 'ошибся');
+      await app.syncNow();
+      expect(onSite['1']!['sent_to_city_at'], isNull);
+      expect('${onSite['1']!['dispatch_info']}', contains('Отправка в город отменена (Софронов В.Д.): ошибся'));
+      expect(app.registry.firstWhere((e) => e.numberPL == '1').sent, isFalse);
+    });
+
     test('правка уже отправленного ПЛ — PATCH; несколько правок без связи объединяются', () async {
       final route = app.currentRoute;
       await app.createWaybill(draft(route, '77'));

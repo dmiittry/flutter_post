@@ -22,6 +22,10 @@ class C {
   static const badSoft = Color(0xFFFBE8E5);
   static const info = Color(0xFF3E6A8A);
   static const infoSoft = Color(0xFFE8F0F6);
+
+  /// Отправлен в город.
+  static const sent = Color(0xFF6B4FA0);
+  static const sentSoft = Color(0xFFEFEAF7);
 }
 
 /// Шрифт Windows; на других системах Flutter подставит системный.

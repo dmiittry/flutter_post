@@ -60,6 +60,30 @@ class FakeSite {
       registry.add(row);
       return _json(row, 201);
     }
+    if (path == 'registries/send-to-city/' && req.method == 'POST') {
+      // Как на сайте: отметка «Отправлен в город» и строка истории в «Отправке»; повтор не дублирует.
+      final body = Map<String, dynamic>.from(jsonDecode(req.body) as Map);
+      final cancel = body['cancel'] == true;
+      final at = '${body['sent_at']}';
+      final t = DateTime.parse(at);
+      String two(int v) => v.toString().padLeft(2, '0');
+      var line = '${two(t.day)}.${two(t.month)}.${t.year} ${two(t.hour)}:${two(t.minute)} '
+          '${cancel ? 'Отправка в город отменена' : 'Отправлен в город'}';
+      if ('${body['dispatcher']}'.isNotEmpty) line += ' (${body['dispatcher']})';
+      if ('${body['comment']}'.isNotEmpty) line += ': ${body['comment']}';
+      final ids = [for (final i in body['ids'] as List) i as int];
+      var updated = 0;
+      final rows = registry.where((r) => ids.contains(r['id'])).toList();
+      for (final row in rows) {
+        if (cancel ? row['sent_to_city_at'] == null : row['sent_to_city_at'] == at) continue;
+        row['sent_to_city_at'] = cancel ? null : at;
+        final info = '${row['dispatch_info'] ?? ''}'.trim();
+        row['dispatch_info'] = info.isEmpty ? line : '$info\n$line';
+        row['updated_at'] = _now();
+        updated++;
+      }
+      return _json({'updated': updated, 'missing': [for (final i in ids) if (!rows.any((r) => r['id'] == i)) i], 'results': rows});
+    }
     final m = RegExp(r'^registries/(\d+)/$').firstMatch(path);
     if (m != null && req.method == 'PATCH') {
       final row = registry.firstWhere((r) => r['id'] == int.parse(m.group(1)!));

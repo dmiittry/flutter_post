@@ -9,7 +9,8 @@ import 'dispatcher_dialog.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-enum _Filter { all, open, returned, pending }
+/// Не сданы → сданы → отправлены в город. «Ждут связи» — ещё не дошли до сайта.
+enum _Filter { all, open, returned, sent, pending }
 
 /// Реестр ПЛ: таблица с поиском и фильтрами, приём ПЛ по номеру, карточка и правка.
 class RegistryPage extends StatefulWidget {
@@ -27,6 +28,9 @@ class _RegistryPageState extends State<RegistryPage> {
 
   /// Фильтр по сезону: null — все сезоны.
   int? season;
+
+  /// Отмеченные галочкой ПЛ (uuid) — для отправки в город пачкой.
+  final selected = <String>{};
   static const maxRows = 500;
 
   @override
@@ -65,7 +69,8 @@ class _RegistryPageState extends State<RegistryPage> {
       if (season != null && e.seasonId != season) continue;
       switch (filter) {
         case _Filter.open when e.returned:
-        case _Filter.returned when !e.returned:
+        case _Filter.returned when !e.returned || e.sent:
+        case _Filter.sent when !e.sent:
         case _Filter.pending when !(e.pending || e.error != null):
           continue;
         default:
@@ -74,6 +79,7 @@ class _RegistryPageState extends State<RegistryPage> {
       total++;
       if (rows.length < maxRows) rows.add(e);
     }
+    final picked = [for (final e in app.registry) if (selected.contains(e.uuid)) e];
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
       child: Row(
@@ -111,7 +117,8 @@ class _RegistryPageState extends State<RegistryPage> {
                             ButtonSegment(value: _Filter.all, label: Text('Все')),
                             ButtonSegment(value: _Filter.open, label: Text('Не сданы')),
                             ButtonSegment(value: _Filter.returned, label: Text('Сданы')),
-                            ButtonSegment(value: _Filter.pending, label: Text('Не отправлены')),
+                            ButtonSegment(value: _Filter.sent, label: Text('Отправлены')),
+                            ButtonSegment(value: _Filter.pending, label: Text('Ждут связи')),
                           ],
                           selected: {filter},
                           showSelectedIcon: false,
@@ -140,6 +147,24 @@ class _RegistryPageState extends State<RegistryPage> {
                           total > rows.length ? 'Показано ${rows.length} из $total' : '$total ${plural(total, 'ПЛ', 'ПЛ', 'ПЛ')}',
                           style: const TextStyle(color: C.muted),
                         ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.checklist, size: 18),
+                          label: const Text('Выделить сданные'),
+                          onPressed: () => setState(() {
+                            selected.addAll([for (final e in rows) if (e.returned && !e.sent) e.uuid]);
+                          }),
+                        ),
+                        if (picked.isNotEmpty) ...[
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(backgroundColor: C.sent),
+                            icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                            label: Text('Отправить в город (${picked.length})'),
+                            onPressed: () async {
+                              if (await showSendToCityDialog(context, picked) && mounted) setState(selected.clear);
+                            },
+                          ),
+                          TextButton(onPressed: () => setState(selected.clear), child: const Text('Снять выделение')),
+                        ],
                       ],
                     ),
                   ),
@@ -158,13 +183,23 @@ class _RegistryPageState extends State<RegistryPage> {
                                   width: box.maxWidth > _tableWidth ? box.maxWidth : _tableWidth,
                                   child: Column(
                                     children: [
-                                      const _Header(),
+                                      _Header(
+                                        all: rows.isNotEmpty && rows.every((e) => selected.contains(e.uuid)),
+                                        onAll: (v) => setState(() {
+                                          v ? selected.addAll(rows.map((e) => e.uuid)) : selected.removeAll(rows.map((e) => e.uuid));
+                                        }),
+                                      ),
                                       const Divider(),
                                       Expanded(
                                         child: ListView.builder(
                                           itemCount: rows.length,
                                           itemExtent: 46,
-                                          itemBuilder: (_, i) => _Row(rows[i], odd: i.isOdd),
+                                          itemBuilder: (_, i) => _Row(
+                                            rows[i],
+                                            odd: i.isOdd,
+                                            selected: selected.contains(rows[i].uuid),
+                                            onSelect: (v) => setState(() => v ? selected.add(rows[i].uuid) : selected.remove(rows[i].uuid)),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -192,6 +227,7 @@ const _cols = <(String, double)>[
   ('ТС', 110),
   ('Маршрут', 110),
   ('Сдан', 120),
+  ('В город', 120),
   ('ТТН', 120),
   ('Погр.', 82),
   ('Выгр.', 82),
@@ -200,16 +236,23 @@ const _cols = <(String, double)>[
   ('Диспетчер', 150),
 ];
 
-final double _tableWidth = _cols.fold<double>(32, (s, c) => s + c.$2);
+const double _checkWidth = 40;
+final double _tableWidth = _cols.fold<double>(32 + _checkWidth, (s, c) => s + c.$2);
 
 class _Header extends StatelessWidget {
-  const _Header();
+  const _Header({required this.all, required this.onAll});
+  final bool all;
+  final ValueChanged<bool> onAll;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
     child: Row(
       children: [
+        SizedBox(
+          width: _checkWidth,
+          child: Checkbox(value: all, onChanged: (v) => onAll(v ?? false), visualDensity: VisualDensity.compact),
+        ),
         for (final c in _cols)
           SizedBox(
             width: c.$2,
@@ -224,9 +267,11 @@ class _Header extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row(this.e, {required this.odd});
+  const _Row(this.e, {required this.odd, required this.selected, required this.onSelect});
   final RegistryEntry e;
   final bool odd;
+  final bool selected;
+  final ValueChanged<bool> onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -243,6 +288,7 @@ class _Row extends StatelessWidget {
       app.carNumber(e.carId),
       e.marsh,
       e.returned ? dateTime(e.returnedAt) : '',
+      dateTime(e.sentAt),
       e.numberTN,
       date(e.loadingTime).replaceAll(RegExp(r'\.\d{4}$'), ''),
       date(e.unloadingTime).replaceAll(RegExp(r'\.\d{4}$'), ''),
@@ -250,11 +296,16 @@ class _Row extends StatelessWidget {
       num2text(e.fuel),
       e.dispatcher,
     ];
+    // Отправленные в город — фиолетовые сразу, даже пока отметка ждёт связи с сайтом.
     final color = e.error != null
         ? C.badSoft
+        : e.sent
+        ? C.sentSoft
         : e.pending
         ? C.infoSoft
-        : (!e.returned ? C.warnSoft.withValues(alpha: 0.5) : (odd ? C.surfaceAlt.withValues(alpha: 0.5) : null));
+        : !e.returned
+        ? C.warnSoft.withValues(alpha: 0.5)
+        : (odd ? C.surfaceAlt.withValues(alpha: 0.5) : null);
     return InkWell(
       onTap: () => AcceptancePanel.load(context, e),
       onDoubleTap: () => showRegistryCard(context, e),
@@ -264,6 +315,10 @@ class _Row extends StatelessWidget {
         alignment: Alignment.centerLeft,
         child: Row(
           children: [
+            SizedBox(
+              width: _checkWidth,
+              child: Checkbox(value: selected, onChanged: (v) => onSelect(v ?? false), visualDensity: VisualDensity.compact),
+            ),
             for (var i = 0; i < _cols.length; i++)
               SizedBox(
                 width: _cols[i].$2,
@@ -506,6 +561,7 @@ class AcceptancePanelState extends State<AcceptancePanel> {
             decoration: InputDecoration(
               labelText: 'Номер ТТН',
               prefixText: ttnLead,
+              helperMaxLines: 2,
               helperText: ttnLead == null
                   ? 'Число → с приставкой маршрута и месяцем: Т_09/26_1234'
                   : 'Приставка маршрута «${ttnRoute!.name}» — наберите только число',
@@ -592,6 +648,77 @@ class AcceptancePanelState extends State<AcceptancePanel> {
   }
 }
 
+/// Отправка в город пачкой: сколько ПЛ уйдёт, комментарий (с кем, номер пачки), кто отправил.
+/// true — отправлено (выделение можно снять).
+Future<bool> showSendToCityDialog(BuildContext context, List<RegistryEntry> picked) async {
+  final app = context.read<AppController>();
+  final ready = [for (final e in picked) if (e.returned && !e.sent) e];
+  final notReturned = picked.where((e) => !e.returned).length;
+  final already = picked.where((e) => e.sent).length;
+  if (ready.isEmpty) {
+    toast(context, 'Среди выделенных нет сданных и не отправленных ПЛ.', error: true);
+    return false;
+  }
+  var who = app.dispatcher;
+  if (who.isEmpty) {
+    who = await showDispatcherDialog(context, title: 'Кто отправляет путевые листы?') ?? '';
+    if (who.isEmpty || !context.mounted) return false;
+  }
+  final comment = TextEditingController();
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text('Отправить в город: ${ready.length} ${plural(ready.length, 'ПЛ', 'ПЛ', 'ПЛ')}'),
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(ready.map((e) => e.numberPL).join(', '), maxLines: 4, overflow: TextOverflow.ellipsis),
+            if (notReturned + already > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Пропустим: ${[
+                  if (notReturned > 0) 'не сданы — $notReturned',
+                  if (already > 0) 'уже отправлены — $already',
+                ].join(', ')}.',
+                style: const TextStyle(color: C.warn, fontWeight: FontWeight.w600),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: comment,
+              autofocus: true,
+              maxLength: 500,
+              decoration: const InputDecoration(
+                labelText: 'Комментарий',
+                hintText: 'С кем отправили, номер пачки',
+              ),
+              onSubmitted: (_) => Navigator.pop(c, true),
+            ),
+            Text('Отправляет: $who\nВ «Отправке» каждого ПЛ появится строка: дата, кто, комментарий.',
+                style: const TextStyle(color: C.muted, fontSize: 12.5)),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Отмена')),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: C.sent),
+          onPressed: () => Navigator.pop(c, true),
+          icon: const Icon(Icons.local_shipping_outlined, size: 18),
+          label: const Text('Отправить'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return false;
+  final n = app.sendToCity(ready, comment: comment.text);
+  if (context.mounted) toast(context, 'Отправлены в город: $n ${plural(n, 'ПЛ', 'ПЛ', 'ПЛ')}.');
+  return true;
+}
+
 /// Карточка ПЛ: все данные, исправление водителя/ТС/подрядчика/номера, повторная печать бланка.
 Future<void> showRegistryCard(BuildContext context, RegistryEntry e) =>
     showDialog<void>(context: context, builder: (_) => _RegistryCard(e));
@@ -642,6 +769,8 @@ class _RegistryCard extends StatelessWidget {
               ),
               InfoRow('Груз', app.cargo[e.cargoId]?.name ?? ''),
               InfoRow('Сдан', dateTime(e.returnedAt)),
+              InfoRow('Отправлен в город', dateTime(e.sentAt)),
+              InfoRow('Отправка (история)', e.dispatchInfo),
               InfoRow('Номер ТТН', e.numberTN),
               InfoRow('Погрузка / выгрузка', [date(e.loadingTime), date(e.unloadingTime)].where((s) => s.isNotEmpty).join(' / ')),
               InfoRow('Тонн', num2text(e.tonn)),
@@ -748,6 +877,21 @@ class _RegistryCard extends StatelessWidget {
                       await edit('numberPL', v);
                     },
                   ),
+                  if (e.sent)
+                    OutlinedButton(
+                      onPressed: () async {
+                        if (await confirm(context, 'Снять отправку в город?', 'ПЛ ${e.numberPL} снова будет «сдан, не отправлен». В истории останется запись об отмене.')) {
+                          app.sendToCity([e], cancel: true);
+                        }
+                      },
+                      child: const Text('Снять отправку'),
+                    ),
+                  if (e.returned && !e.sent)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                      label: const Text('Отправить в город'),
+                      onPressed: () => showSendToCityDialog(context, [e]),
+                    ),
                   if (e.returned)
                     OutlinedButton(
                       onPressed: () async {

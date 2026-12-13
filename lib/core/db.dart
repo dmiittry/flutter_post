@@ -7,6 +7,10 @@ import 'models.dart';
 
 /// Пункт очереди отправки на сайт.
 class OutboxItem {
+  /// ПЛ этой записи: один, а у отправки в город пачкой — все её ПЛ.
+  List<String> get registryRefs =>
+      op == 'registry_send_city' ? [for (final u in (body['uuids'] as List? ?? const [])) '$u'] : [ref];
+
   OutboxItem(this.seq, this.op, this.ref, this.body, this.status, this.error, this.tries, this.createdAt);
 
   final int seq;

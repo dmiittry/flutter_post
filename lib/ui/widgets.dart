@@ -40,6 +40,7 @@ class StatusPill extends StatelessWidget {
     if (e.error != null) return const Pill('Ошибка', color: C.bad, bg: C.badSoft, icon: Icons.error_outline);
     if (e.pending) return const Pill('Ждёт отправки', color: C.info, bg: C.infoSoft, icon: Icons.cloud_upload_outlined);
     if (!e.returned) return const Pill('НЕ СДАЛ', color: C.warn, bg: C.warnSoft);
+    if (e.sent) return Pill('В город ${date(e.sentAt)}', color: C.sent, bg: C.sentSoft, icon: Icons.local_shipping_outlined);
     return Pill('Сдан ${date(e.returnedAt)}', color: C.ok, bg: C.okSoft);
   }
 }

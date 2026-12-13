@@ -128,6 +128,23 @@ void main() {
 
     await tester.tap(find.text('Реестр ПЛ'));
     await shot('03_reestr');
+
+    // Отправка в город: «Выделить сданные» → «Отправить в город» → комментарий → строки другого цвета.
+    await tester.tap(find.text('Выделить сданные'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Отправить в город (1)'));
+    await tester.pumpAndSettle();
+    await shot('03b_v_gorod');
+    await tester.enterText(find.widgetWithText(TextField, 'Комментарий'), 'пачка 5, с Петровым');
+    await tester.tap(find.text('Отправить'));
+    await tester.pumpAndSettle();
+    expect(app.registry.firstWhere((e) => e.numberPL == 'НН-Р-120').sent, isTrue);
+    expect(app.outbox.last.op, 'registry_send_city');
+    await tester.tap(find.text('Отправлены'));
+    await shot('03c_otpravleny');
+    expect(find.text('НН-Р-120'), findsWidgets);
+    await tester.tap(find.text('Все').first);
+    await tester.pumpAndSettle();
     expect(find.text('НН-Р-121'), findsWidgets);
     final reg = tester.state<AcceptancePanelState>(find.byType(AcceptancePanel));
     reg.open(app.registry.firstWhere((e) => e.numberPL == 'НН-Р-121'));

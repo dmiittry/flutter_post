@@ -109,7 +109,9 @@ class SyncService {
         blocked.add(item.ref);
         db.transaction(() {
           db.outboxFail(item.seq, e.message, fatal: true);
-          db.setRegistryState(item.ref, pending: true, error: e.message);
+          for (final ref in item.registryRefs) {
+            db.setRegistryState(ref, pending: true, error: e.message);
+          }
         });
         log.error('Сайт не принял ${item.op} ${item.ref}', e.message);
       }
@@ -129,6 +131,43 @@ class SyncService {
         if (id == null) return false;
         final r = await api.patch('registries/$id/', item.body);
         _accepted(item, r.map);
+        return true;
+      case 'registry_send_city':
+        // Все ПЛ пачки должны уже быть на сайте (созданы раньше по очереди).
+        final ids = <int>[];
+        for (final u in item.registryRefs) {
+          final id = db.registryByUuid(u)?.id;
+          if (id == null) return false;
+          ids.add(id);
+        }
+        final r = await api.post('registries/send-to-city/', {
+          'ids': ids,
+          'comment': item.body['comment'] ?? '',
+          'dispatcher': item.body['dispatcher'] ?? '',
+          'sent_at': item.body['sent_at'],
+          if (item.body['cancel'] == true) 'cancel': true,
+        });
+        db.transaction(() {
+          db.outboxDone(item.seq);
+          for (final j in (r.map['results'] as List? ?? const [])) {
+            final row = Map<String, dynamic>.from(j as Map);
+            final local = row['id'] is int ? db.registryById(row['id'] as int) : null;
+            if (local == null) continue;
+            if (db.outboxFor(local.uuid).isEmpty) {
+              db.putLocalRegistry(local.uuid, row, pending: false);
+            } else {
+              // У ПЛ есть ещё неотправленная правка — берём только отметку и историю.
+              db.putLocalRegistry(local.uuid,
+                  {...local.data, 'sent_to_city_at': row['sent_to_city_at'], 'dispatch_info': row['dispatch_info']},
+                  pending: true);
+            }
+          }
+          // ПЛ, удалённые на сайте, ответ не вернул — снять с них «ждёт отправки».
+          for (final u in item.registryRefs) {
+            final e = db.registryByUuid(u);
+            if (e != null && e.pending && db.outboxFor(u).isEmpty) db.setRegistryState(u, pending: false);
+          }
+        });
         return true;
       default:
         db.outboxDone(item.seq);
