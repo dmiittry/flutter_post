@@ -72,9 +72,9 @@ void main() {
     final now = DateTime.now();
     String at(int daysAgo, int hour) => apiDateTimeLocal(now.subtract(Duration(days: daysAgo)), hour);
     site.registry.addAll([
-      {'id': 1, 'numberPL': 'НГОК-120', 'dispatcher': 'Николаева С.С.', 'driver': 1, 'number': 10, 'pod': 100, 'marsh': 'НГОК-Нежданка', 'loading_point': 7, 'unloading_point': 8,
+      {'id': 1, 'numberPL': 'НН-Р-120', 'dispatcher': 'Николаева С.С.', 'driver': 1, 'number': 10, 'pod': 100, 'marsh': 'НН-Р', 'loading_point': 7, 'unloading_point': 8, 'gruz': 9,
         'dataPOPL': at(3, 9), 'dataSDPL': at(1, 18), 'numberTN': 'Т_12/26_501', 'tonn': '40.500', 'fuel_consumption': '310.00', 'updated_at': at(1, 18)},
-      {'id': 2, 'numberPL': 'НГОК-121', 'driver': 2, 'number': 11, 'marsh': 'НГОК-Нежданка', 'loading_point': 7, 'unloading_point': 8,
+      {'id': 2, 'numberPL': 'НН-Р-121', 'driver': 2, 'number': 11, 'marsh': 'НН-Р', 'loading_point': 7, 'unloading_point': 8, 'gruz': 9,
         'dataPOPL': at(0, 9), 'updated_at': at(0, 9)},
     ]);
     final app = AppController.test(LocalDb.memory(), site.client, dir);
@@ -105,7 +105,20 @@ void main() {
 
     await tester.pumpWidget(RepaintBoundary(key: rootKey, child: ChangeNotifierProvider.value(value: app, child: const PostApp())));
     await shot('01_putevoy');
-    expect(find.text('НГОК-122'), findsOneWidget); // следующий номер маршрута
+    expect(find.text('НН-Р-122'), findsOneWidget); // следующий номер маршрута
+
+    // Двойной щелчок по ПЛ в «Последних ПЛ» — он открыт на вкладке «Реестр ПЛ» в приёме, с приставкой ТТН маршрута.
+    await tester.tap(find.text('НН-Р-121'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('НН-Р-121'));
+    await tester.pumpAndSettle();
+    final opened = tester.state<AcceptancePanelState>(find.byType(AcceptancePanel));
+    expect(opened.entry?.numberPL, 'НН-Р-121');
+    expect(find.text('Приставка маршрута «НГОК-Нежданка» — наберите только число'), findsOneWidget);
+    expect(find.textContaining('Т_${DateTime.now().month.toString().padLeft(2, '0')}/'), findsWidgets); // Т_12/26_ в поле ТТН
+    expect(find.text('Сезон'), findsWidgets); // фильтр реестра по сезону
+    await tester.tap(find.text('Путевой лист').first);
+    await tester.pumpAndSettle();
 
     await tester.enterText(find.widgetWithText(TextField, 'ФИО или номер машины'), 'h144');
     await tester.pump();
@@ -115,9 +128,9 @@ void main() {
 
     await tester.tap(find.text('Реестр ПЛ'));
     await shot('03_reestr');
-    expect(find.text('НГОК-121'), findsWidgets);
+    expect(find.text('НН-Р-121'), findsWidgets);
     final reg = tester.state<AcceptancePanelState>(find.byType(AcceptancePanel));
-    reg.open(app.registry.firstWhere((e) => e.numberPL == 'НГОК-121'));
+    reg.open(app.registry.firstWhere((e) => e.numberPL == 'НН-Р-121'));
     await shot('04_priem');
 
     final ctx = tester.element(find.byType(HomeShell));
@@ -171,11 +184,11 @@ void main() {
     await tester.pumpAndSettle();
 
     // Без связи: ПЛ ждёт в очереди.
-    app.accept(app.registry.firstWhere((e) => e.numberPL == 'НГОК-121'), Acceptance(numberTN: 'Т_12/26_502', tonn: '39'));
+    app.accept(app.registry.firstWhere((e) => e.numberPL == 'НН-Р-121'), Acceptance(numberTN: 'Т_12/26_502', tonn: '39'));
     await tester.runAsync(() => app.syncNow());
     showQueueDialog(ctx);
     await shot('15_ochered');
-    expect(find.textContaining('Приём ПЛ НГОК-121'), findsOneWidget);
+    expect(find.textContaining('Приём ПЛ НН-Р-121'), findsOneWidget);
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
   });

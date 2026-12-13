@@ -96,12 +96,12 @@ void main() {
     await settleIo();
     expect(app.registry, hasLength(1));
     final pl = app.registry.single;
-    expect(pl.numberPL, 'НГОК-1');
+    expect(pl.numberPL, 'НН-Р-1');
     expect(pl.dispatcher, 'Софронов В.Д.');
     expect(pl.driver2Id, 2);
-    expect(File('${dir.path}/Путевой лист НГОК-1 от ${date(DateTime.now())}.xlsx').existsSync(), isTrue);
+    expect(File('${dir.path}/Путевой лист НН-Р-1 от ${date(DateTime.now())}.xlsx').existsSync(), isTrue);
     await tester.runAsync(app.syncNow);
-    expect(site.registry.single['numberPL'], 'НГОК-1');
+    expect(site.registry.single['numberPL'], 'НН-Р-1');
 
     // ---- Реестр ПЛ: курсор сразу в номере путёвки.
     await tester.tap(find.text('Реестр ПЛ'));
@@ -113,7 +113,7 @@ void main() {
     expect(focused(), 'Номер путёвки'); // курсор не потерялся
 
     await typeEnter('1'); // без приставки
-    expect(find.text('ПЛ НГОК-1'), findsOneWidget);
+    expect(find.text('ПЛ НН-Р-1'), findsOneWidget);
     expect(focused(), 'Номер ТТН');
     await typeEnter('555');
     expect(focused(), 'День погрузки');
@@ -141,7 +141,7 @@ void main() {
     final load = parseUserDate('5', past: true)!;
     final unload = parseUserDate('6', past: true)!;
     final ttn = formatTtn('555', 'Т_', load);
-    expect(find.textContaining('ПЛ НГОК-1 сохранён, ТТН $ttn'), findsOneWidget);
+    expect(find.textContaining('ПЛ НН-Р-1 сохранён, ТТН $ttn'), findsOneWidget);
     expect(focused(), 'Номер путёвки');
     expect(textOf('Номер путёвки'), isEmpty);
     final e = app.registry.single;
@@ -165,7 +165,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(focused(), 'Номер путёвки');
-    expect(find.text('ПЛ НГОК-1'), findsNothing);
+    expect(find.text('ПЛ НН-Р-1'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
     app.dispose();

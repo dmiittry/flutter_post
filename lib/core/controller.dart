@@ -136,6 +136,9 @@ class AppController extends ChangeNotifier {
   double uiScale = 1.0;
   final notices = ValueNotifier<String?>(null);
 
+  /// Открыть ПЛ на вкладке «Реестр ПЛ» (двойной щелчок в «Последних ПЛ»).
+  final openInRegistry = ValueNotifier<RegistryEntry?>(null);
+
   List<Driver> drivers = [];
   List<Car> cars = [];
   List<Contractor> contractors = [];
@@ -197,6 +200,31 @@ class AppController extends ChangeNotifier {
     unloadingPoints = m(RefKind.unloadingPoints);
     cargo = m(RefKind.cargo);
     seasons = m(RefKind.seasons);
+    _applyRouteCodes();
+  }
+
+  /// Код маршрута из букв пунктов погрузки/разгрузки и груза (как на сайте): «ПТ-Р».
+  String routeCode(RoutePreset r) =>
+      routeCodeOf(loadingPoints[r.loadingPointId], unloadingPoints[r.unloadingPointId], cargo[r.cargoId]);
+
+  /// Маршрут в реестре и приставка ПЛ — сами из кода: «ПТ-Р» и «ПТ-Р-». Без пунктов или груза — как вписаны.
+  /// true — что-то поменялось.
+  bool applyRouteCode(RoutePreset r) {
+    final code = routeCode(r);
+    if (code.isEmpty || (r.marsh == code && r.prefix == '$code-')) return false;
+    r
+      ..marsh = code
+      ..prefix = '$code-';
+    return true;
+  }
+
+  /// Справочники обновились (буква пункта могла смениться) — пересобрать коды маршрутов.
+  void _applyRouteCodes() {
+    var changed = false;
+    for (final r in routes) {
+      if (applyRouteCode(r)) changed = true;
+    }
+    if (changed) db.setJson('routes', [for (final x in routes) x.toJson()]);
   }
 
   void _reloadRegistry() => registry = db.registry();
@@ -471,6 +499,7 @@ class AppController extends ChangeNotifier {
   }
 
   void saveRoute(RoutePreset r) {
+    applyRouteCode(r);
     final i = routes.indexWhere((x) => x.key == r.key);
     if (i >= 0) {
       routes[i] = r;
@@ -600,18 +629,39 @@ class AppController extends ChangeNotifier {
 
   // ------------------------------------------------------------ путевые листы
 
-  /// Следующий номер ПЛ маршрута (по копии реестра, включая неотправленные).
-  int nextNumber(RoutePreset r) => nextPlNumber(registry.map((e) => e.numberPL), r.prefix);
+  /// Сезон ПЛ маршрута: выбранный в маршруте, иначе текущий по датам.
+  int? routeSeasonId(RoutePreset r, [DateTime? at]) => r.seasonId ?? currentSeasonId(at);
 
-  /// ПЛ с таким номером уже есть в реестре.
-  RegistryEntry? findByNumber(String number) {
+  /// Следующий номер ПЛ маршрута: наибольший номер с его приставкой в сезоне маршрута + 1
+  /// (по копии реестра, включая неотправленные). Новый сезон — снова с 1.
+  int nextNumber(RoutePreset r, [DateTime? at]) {
+    final season = routeSeasonId(r, at);
+    return nextPlNumber([for (final e in registry) if (season == null || e.seasonId == season) e.numberPL], r.prefix);
+  }
+
+  /// ПЛ с таким номером уже есть в реестре (в этом сезоне, если он указан: номера каждый сезон с 1).
+  /// Номер есть в нескольких сезонах — самый новый ПЛ.
+  RegistryEntry? findByNumber(String number, {int? seasonId}) {
     final n = norm(number);
     if (n.isEmpty) return null;
     for (final e in registry) {
-      if (norm(e.numberPL) == n) return e;
+      if (norm(e.numberPL) == n && (seasonId == null || e.seasonId == seasonId)) return e;
     }
     return null;
   }
+
+  /// Маршрут ПЛ — по приставке номера, затем по пунктам погрузки и разгрузки, иначе выбранный сейчас.
+  /// Нужен для приставки ТТН при приёме.
+  RoutePreset routeOf(RegistryEntry e) =>
+      routes.where((r) => r.matches(e)).firstOrNull ??
+      routes
+          .where((r) =>
+              r.loadingPointId != null &&
+              r.loadingPointId == e.loadingPointId &&
+              r.unloadingPointId == e.unloadingPointId &&
+              (r.cargoId == null || r.cargoId == e.cargoId))
+          .firstOrNull ??
+      currentRoute;
 
   /// Найти ПЛ для приёма: точный номер, затем номер с приставкой текущего маршрута, затем по числу.
   RegistryEntry? findForAcceptance(String input) {
@@ -638,11 +688,16 @@ class AppController extends ChangeNotifier {
   Future<String> createWaybill(WaybillDraft d) async {
     final number = d.numberPl.trim();
     if (number.isEmpty) throw StateError('Укажите номер ПЛ.');
-    if (findByNumber(number) != null) throw StateError('ПЛ $number уже есть в реестре.');
     final now = DateTime.now();
     final issued = DateTime(d.dateFrom.year, d.dateFrom.month, d.dateFrom.day, now.hour, now.minute, now.second);
     final uuid = _uuid.v4();
     final r = d.route;
+    final season = routeSeasonId(r, issued);
+    final code = routeCode(r);
+    final marsh = code.isNotEmpty ? code : d.marsh.trim();
+    if (findByNumber(number, seasonId: season) != null) {
+      throw StateError('ПЛ $number уже есть в реестре${season == null ? '' : ' в сезоне «${seasons[season]?.name ?? season}»'}.');
+    }
     final body = <String, dynamic>{
       'client_uuid': uuid,
       'numberPL': number,
@@ -651,13 +706,14 @@ class AppController extends ChangeNotifier {
       'driver2': d.driver2?.id,
       'number': d.car?.id,
       'pod': d.contractor?.id,
-      'marsh': d.marsh.trim().isEmpty ? null : d.marsh.trim(),
+      // Маршрут в реестре — код из букв пунктов и груза (сайт составляет так же), иначе как вписан.
+      'marsh': marsh.isEmpty ? null : marsh,
       'organization': r.organizationId,
       'customer': r.customerId,
       'loading_point': r.loadingPointId,
       'unloading_point': r.unloadingPointId,
       'gruz': r.cargoId,
-      'season': r.seasonId ?? currentSeasonId(issued),
+      'season': season,
       'distance': decimalForApi(d.distance, maxDecimals: 2),
       'dispatcher': d.dispatcher.trim().isEmpty ? null : d.dispatcher.trim(),
       if (me?['id'] is int) 'created_by': me!['id'],

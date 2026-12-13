@@ -33,8 +33,10 @@ class SettingsPage extends StatelessWidget {
           const Align(
             alignment: Alignment.centerLeft,
             child: Text(
-              'Маршрут — это кнопка на вкладке «Путевой лист»: откуда, куда, груз, заказчик, приставка номера ПЛ и ТТН. '
-              'Пункты, грузы, организации и заказчики берутся из справочников сайта.',
+              'Маршрут — это кнопка на вкладке «Путевой лист»: откуда, куда, груз, заказчик, сезон, приставка ТТН. '
+              'Пункты, грузы, организации и заказчики берутся из справочников сайта. '
+              'Маршрут в реестре и приставка номера ПЛ составляются сами из букв погрузки, разгрузки и груза (ПТ-Р → ПЛ ПТ-Р-1), '
+              'номера идут по порядку отдельно в каждом сезоне.',
               style: TextStyle(color: C.muted),
             ),
           ),
@@ -278,6 +280,24 @@ class _RouteDialogState extends State<_RouteDialog> {
   late final distance = TextEditingController(text: r.distance);
   late final days = TextEditingController(text: '${r.validityDays}');
 
+  /// Пункты и груз выбраны — маршрут в реестре и приставка ПЛ составляются сами (как на сайте).
+  void _syncCode() {
+    final app = context.read<AppController>();
+    app.applyRouteCode(r);
+    if (app.routeCode(r).isNotEmpty) {
+      marsh.text = r.marsh;
+      prefix.text = r.prefix;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(_syncCode);
+    });
+  }
+
   void _save() {
     final app = context.read<AppController>();
     r
@@ -295,6 +315,9 @@ class _RouteDialogState extends State<_RouteDialog> {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
+    final auto = app.routeCode(r).isNotEmpty;
+    final season = app.seasons[app.routeSeasonId(r)]?.name;
+    final next = app.nextNumber(r.copy()..prefix = prefix.text.trimLeft());
     Widget row(List<Widget> children) => Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: Row(children: [
@@ -309,23 +332,44 @@ class _RouteDialogState extends State<_RouteDialog> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             row([
               TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: 'Название кнопки', hintText: 'НГОК-Нежданка')),
-              TextField(controller: marsh, decoration: const InputDecoration(labelText: 'Маршрут в реестре', hintText: 'ТОП-НГОК')),
+              TextField(
+                controller: marsh,
+                readOnly: auto,
+                decoration: InputDecoration(
+                  labelText: 'Маршрут в реестре',
+                  hintText: 'ПТ-Р',
+                  helperText: auto ? 'Сам: буквы погрузки и разгрузки, «-», буква груза' : 'Выберите пункты и груз — составится сам',
+                ),
+              ),
             ]),
             row([
               TextField(
                 controller: prefix,
+                readOnly: auto,
                 decoration: InputDecoration(
-                    labelText: 'Приставка номера ПЛ', hintText: 'НГОК-', helperText: 'Следующий: ${prefix.text}${nextPlNumber(app.registry.map((e) => e.numberPL), prefix.text)}'),
+                  labelText: 'Приставка номера ПЛ',
+                  hintText: 'ПТ-Р-',
+                  helperText: 'Следующий: ${prefix.text}$next${season == null ? '' : ' (сезон «$season»)'}',
+                ),
                 onChanged: (_) => setState(() {}),
               ),
               TextField(controller: ttnPrefix, decoration: const InputDecoration(labelText: 'Приставка ТТН', hintText: 'Т_')),
             ]),
             row([
-              RefDropdown(label: 'Пункт погрузки', items: app.loadingPoints, value: r.loadingPointId, onChanged: (v) => setState(() => r.loadingPointId = v)),
-              RefDropdown(label: 'Пункт разгрузки', items: app.unloadingPoints, value: r.unloadingPointId, onChanged: (v) => setState(() => r.unloadingPointId = v)),
+              RefDropdown(label: 'Пункт погрузки', text: _withLetter, items: app.loadingPoints, value: r.loadingPointId, onChanged: (v) => setState(() {
+                    r.loadingPointId = v;
+                    _syncCode();
+                  })),
+              RefDropdown(label: 'Пункт разгрузки', text: _withLetter, items: app.unloadingPoints, value: r.unloadingPointId, onChanged: (v) => setState(() {
+                    r.unloadingPointId = v;
+                    _syncCode();
+                  })),
             ]),
             row([
-              RefDropdown(label: 'Груз', items: app.cargo, value: r.cargoId, onChanged: (v) => setState(() => r.cargoId = v)),
+              RefDropdown(label: 'Груз', text: _withLetter, items: app.cargo, value: r.cargoId, onChanged: (v) => setState(() {
+                    r.cargoId = v;
+                    _syncCode();
+                  })),
               TextField(controller: distance, inputFormatters: [decimalFormatter], decoration: const InputDecoration(labelText: 'Расстояние, км')),
             ]),
             row([
@@ -367,3 +411,6 @@ class _RouteDialogState extends State<_RouteDialog> {
     );
   }
 }
+
+/// «Тополиная (Т)» — буква с сайта, из которой складывается маршрут.
+String _withLetter(Ref r) => r.shortName.isEmpty ? r.name : '${r.name} (${r.shortName})';

@@ -48,12 +48,26 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     app.notices.addListener(_notice);
+    app.openInRegistry.addListener(_openInRegistry);
   }
 
   @override
   void dispose() {
     app.notices.removeListener(_notice);
+    app.openInRegistry.removeListener(_openInRegistry);
     super.dispose();
+  }
+
+  /// ПЛ из «Последних ПЛ» — на вкладку «Реестр ПЛ», в приём (там правка ТТН, дней, тонн и карточка ПЛ).
+  void _openInRegistry() {
+    final e = app.openInRegistry.value;
+    if (e == null || !mounted) return;
+    app.openInRegistry.value = null;
+    final i = tabs.indexWhere((t) => t.page is RegistryPage);
+    setState(() => index = i);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AcceptancePanel.globalKey.currentState?.open(e);
+    });
   }
 
   /// Вкладка открыта — курсор сразу в главное поле (работа без мыши).

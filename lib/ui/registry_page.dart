@@ -24,6 +24,9 @@ class _RegistryPageState extends State<RegistryPage> {
   final hScroll = ScrollController();
   _Filter filter = _Filter.all;
   bool onlyRoute = false;
+
+  /// Фильтр по сезону: null — все сезоны.
+  int? season;
   static const maxRows = 500;
 
   @override
@@ -59,6 +62,7 @@ class _RegistryPageState extends State<RegistryPage> {
     var total = 0;
     for (final e in app.registry) {
       if (onlyRoute && !route.matches(e)) continue;
+      if (season != null && e.seasonId != season) continue;
       switch (filter) {
         case _Filter.open when e.returned:
         case _Filter.returned when !e.returned:
@@ -112,6 +116,20 @@ class _RegistryPageState extends State<RegistryPage> {
                           selected: {filter},
                           showSelectedIcon: false,
                           onSelectionChanged: (s) => setState(() => filter = s.first),
+                        ),
+                        SizedBox(
+                          width: 220,
+                          child: DropdownButtonFormField<int?>(
+                            key: const ValueKey('season-filter'),
+                            initialValue: app.seasons.containsKey(season) ? season : null,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Сезон', isDense: true),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('Все сезоны')),
+                              for (final s in app.seasons.values) DropdownMenuItem<int?>(value: s.id, child: Text(s.name)),
+                            ],
+                            onChanged: (v) => setState(() => season = v),
+                          ),
                         ),
                         FilterChip(
                           label: Text('Только «${route.name}»'),
@@ -404,8 +422,7 @@ class AcceptancePanelState extends State<AcceptancePanel> {
       _go(fTonn);
       return;
     }
-    final route = app.routes.where((r) => r.matches(e)).firstOrNull ?? app.currentRoute;
-    final ttnText = formatTtn(ttn.text, route.ttnPrefix, load);
+    final ttnText = formatTtn(ttn.text, app.routeOf(e).ttnPrefix, load);
     app.accept(
       e,
       Acceptance(
@@ -426,6 +443,11 @@ class AcceptancePanelState extends State<AcceptancePanel> {
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
     final e = entry == null ? null : (app.registry.where((x) => x.uuid == entry!.uuid).firstOrNull ?? entry);
+    // Приставка ТТН по маршруту этого ПЛ: видна в поле сразу, набирается только число.
+    final ttnRoute = e == null ? null : app.routeOf(e);
+    final ttnLead = ttnRoute == null || ttnRoute.ttnPrefix.isEmpty || ttn.text.contains('/')
+        ? null
+        : ttnStart(ttnRoute.ttnPrefix, parseUserDate(loadDay.text, past: true) ?? e?.loadingTime);
     // Esc — очистить и вернуться к номеру путёвки.
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clear},
@@ -481,10 +503,14 @@ class AcceptancePanelState extends State<AcceptancePanel> {
             key: const ValueKey('ttn'),
             controller: ttn,
             focusNode: fTtn,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Номер ТТН',
-              helperText: 'Число → с приставкой маршрута и месяцем: Т_09/26_1234',
+              prefixText: ttnLead,
+              helperText: ttnLead == null
+                  ? 'Число → с приставкой маршрута и месяцем: Т_09/26_1234'
+                  : 'Приставка маршрута «${ttnRoute!.name}» — наберите только число',
             ),
+            onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _go(fLoad),
           ),
           const SizedBox(height: 12),
@@ -714,9 +740,9 @@ class _RegistryCard extends StatelessWidget {
                         ),
                       );
                       if (v == null || v.isEmpty || v == e.numberPL) return;
-                      final dup = app.findByNumber(v);
+                      final dup = app.findByNumber(v, seasonId: e.seasonId);
                       if (dup != null && dup.uuid != e.uuid) {
-                        if (context.mounted) toast(context, 'ПЛ $v уже есть в реестре.', error: true);
+                        if (context.mounted) toast(context, 'ПЛ $v уже есть в реестре этого сезона.', error: true);
                         return;
                       }
                       await edit('numberPL', v);

@@ -52,7 +52,16 @@ void main() {
       expect(nextPlNumber(['12', '15', 'А-3'], ''), 16);
     });
 
+    test('код маршрута как на сайте: буквы погрузки и разгрузки, «-», буква груза', () {
+      Ref ref(String name, [String short = '']) => Ref({'id': 1, 'name': name, 'short_name': short});
+      expect(routeCodeOf(ref('Прогноз', 'П'), ref('Тополиная', 'Т'), ref('Руда', 'Р')), 'ПТ-Р');
+      expect(routeCodeOf(ref('НГОК'), ref('Нежданка'), ref('руда Серебро')), 'НН-С'); // без буквы — первая заглавная
+      expect(routeCodeOf(ref('НГОК'), null, ref('Руда')), '');
+      expect(firstCapital('пос. Хандыга'), 'Х');
+    });
+
     test('номер ТТН: приставка, месяц и год погрузки', () {
+      expect(ttnStart('ТН_', DateTime(2027, 1, 5)), 'ТН_01/27_');
       expect(formatTtn('1234', 'Т_', DateTime(2026, 9, 3)), 'Т_09/26_1234');
       expect(formatTtn('Т_08/26_77', 'Т_', DateTime(2026, 9, 3)), 'Т_08/26_77');
       expect(formatTtn('  ', 'Т_', null), '');
@@ -212,19 +221,20 @@ void main() {
       final route = RoutePreset(key: 'r', name: 'НГОК', prefix: 'НГОК-', loadingPointId: 7, unloadingPointId: 8, cargoId: 9);
       app.saveRoute(route);
       app.selectRoute('r');
+      expect(app.currentRoute.prefix, 'НН-Р-'); // приставка сама: НГОК + Нежданка + руда
       expect(app.nextNumber(app.currentRoute), 1);
 
       app.dispatcher = '  Софронов   В.Д. ';
       site.offline = true;
-      final path = await app.createWaybill(draft(app.currentRoute, 'НГОК-1'));
+      final path = await app.createWaybill(draft(app.currentRoute, 'НН-Р-1'));
       expect(app.registry.single.dispatcher, 'Софронов В.Д.');
       await pumpEventQueue();
       expect(File(path).existsSync(), isTrue);
-      expect(path, endsWith('Путевой лист НГОК-1 от 09.12.2026.xlsx'));
+      expect(path, endsWith('Путевой лист НН-Р-1 от 09.12.2026.xlsx'));
       expect(app.registry.single.pending, isTrue);
       expect(app.outbox.single.op, 'registry_create');
       expect(app.nextNumber(app.currentRoute), 2);
-      await expectLater(app.createWaybill(draft(app.currentRoute, 'нгок-1')), throwsA(isA<StateError>()));
+      await expectLater(app.createWaybill(draft(app.currentRoute, 'нн-р-1')), throwsA(isA<StateError>()));
 
       // Приём до отправки — вливается в создание.
       app.accept(app.registry.single, Acceptance(numberTN: 'Т_12/26_55', tonn: '40.5', comment: '', returnedAt: DateTime(2026, 12, 9, 18)));
@@ -236,7 +246,8 @@ void main() {
       expect(app.outbox, isEmpty);
       expect(site.registry, hasLength(1));
       final sent = site.registry.single;
-      expect(sent['numberPL'], 'НГОК-1');
+      expect(sent['numberPL'], 'НН-Р-1');
+      expect(sent['marsh'], 'НН-Р'); // маршрут в реестре — сам, как на сайте
       expect(sent['driver'], 1);
       expect(sent['number'], 10);
       expect(sent['pod'], 100);
@@ -255,6 +266,42 @@ void main() {
       // Повтор той же отправки (ответ потерялся) не создаёт дубль.
       await app.syncNow();
       expect(site.registry, hasLength(1));
+    });
+
+    test('номер ПЛ по маршруту в сезоне: ПТ-Р-1, ПТ-Р-2…, новый сезон — снова с 1', () async {
+      site.refs['loading-points/'] = [{'id': 7, 'name': 'Прогноз', 'short_name': 'П'}];
+      site.refs['unloading-points/'] = [{'id': 8, 'name': 'Тополиная', 'short_name': 'Т'}];
+      site.refs['gruzes/'] = [{'id': 9, 'name': 'Руда', 'short_name': 'Р'}];
+      site.refs['seasons/'] = [
+        {'id': 1, 'name': '2026 зимний', 'date_start': '2026-01-01', 'date_end': '2026-04-30', 'is_active': true},
+        {'id': 2, 'name': '2027 зимний', 'date_start': '2026-12-01', 'date_end': '2027-04-30', 'is_active': true},
+      ];
+      site.registry.addAll([
+        {'id': 40, 'numberPL': 'ПТ-Р-57', 'season': 1, 'dataPOPL': '2026-03-01T08:00:00', 'updated_at': '2026-03-01T08:00:00'},
+        {'id': 41, 'numberPL': 'ПТ-Р-1', 'season': 1, 'dataPOPL': '2026-01-10T08:00:00', 'updated_at': '2026-01-10T08:00:00'},
+      ]);
+      await app.refreshAll(fullRegistry: true);
+      app.saveRoute(RoutePreset(key: 'pt', name: 'Тополиная', prefix: 'ТН-', loadingPointId: 7, unloadingPointId: 8, cargoId: 9, seasonId: 2));
+      app.selectRoute('pt');
+      final route = app.currentRoute;
+      expect(route.marsh, 'ПТ-Р');
+      expect(route.prefix, 'ПТ-Р-');
+      expect(app.nextNumber(route), 1); // в «2027 зимнем» ПЛ этого маршрута ещё нет
+
+      // ПТ-Р-1 есть только в прошлом сезоне — в новом такой номер свободен.
+      await app.createWaybill(draft(route, 'ПТ-Р-1'));
+      expect(app.registry.firstWhere((e) => e.numberPL == 'ПТ-Р-1' && e.seasonId == 2).marsh, 'ПТ-Р');
+      expect(app.nextNumber(route), 2);
+      await expectLater(app.createWaybill(draft(route, 'ПТ-Р-1')), throwsA(isA<StateError>()));
+      await app.createWaybill(draft(route, 'ПТ-Р-2'));
+      expect(app.nextNumber(route), 3);
+
+      // Тот же маршрут в прошлом сезоне продолжает его счёт.
+      expect(app.nextNumber(route.copy()..seasonId = 1), 58);
+      // Маршрут ПЛ (для приставки ТТН) — по приставке номера.
+      expect(app.routeOf(app.findByNumber('ПТ-Р-2')!).key, 'pt');
+      await app.syncNow();
+      expect(site.registry.where((r) => r['season'] == 2).map((r) => r['numberPL']), ['ПТ-Р-1', 'ПТ-Р-2']);
     });
 
     test('правка уже отправленного ПЛ — PATCH; несколько правок без связи объединяются', () async {

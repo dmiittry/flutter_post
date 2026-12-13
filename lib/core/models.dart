@@ -176,13 +176,14 @@ class RoutePreset {
   final String key;
   String name;
 
-  /// Приставка номера ПЛ: «НГОК-» → НГОК-125.
+  /// Приставка номера ПЛ: «ПТ-Р-» → ПТ-Р-125. Составляется сама из букв пунктов и груза
+  /// (AppController.applyRouteCode); вручную — только если пункты или груз не выбраны.
   String prefix;
 
   /// Приставка номера ТТН: «Т_» → Т_09/25_1234 (если в номер не вписан «/»).
   String ttnPrefix;
 
-  /// Маршрут в реестре («Прогноз-ТОП»). Сайт может заменить его кодом из пунктов и груза.
+  /// Маршрут в реестре («ПТ-Р») — код из букв пунктов и груза, как его составляет сайт.
   String marsh;
   int? organizationId;
   int? customerId;
@@ -250,6 +251,18 @@ class RoutePreset {
   RoutePreset copy() => RoutePreset.fromJson(toJson());
 }
 
+/// Первая заглавная буква названия — как на сайте (Registry._get_first_char).
+String firstCapital(String s) => RegExp(r'[A-ZА-Я]').firstMatch(s)?.group(0) ?? '';
+
+/// Код маршрута как на сайте (Registry._generate_marsh): буква погрузки, буква разгрузки, «-», буква груза.
+/// Буквы — поле «Буква» в справочниках сайта, без неё — первая заглавная буква названия.
+/// Погрузка «П», разгрузка «Т», груз «Р» → «ПТ-Р». Пусто, если не выбран пункт или груз.
+String routeCodeOf(Ref? loading, Ref? unloading, Ref? cargo) {
+  String letter(Ref? r) => r == null ? '' : (r.shortName.isNotEmpty ? r.shortName : firstCapital(r.name));
+  final lp = letter(loading), up = letter(unloading), g = letter(cargo);
+  return lp.isEmpty || up.isEmpty || g.isEmpty ? '' : '$lp$up-$g';
+}
+
 /// Следующий номер ПЛ маршрута: наибольший номер с этой приставкой + 1 (как maxTop + 1 в старой программе).
 int nextPlNumber(Iterable<String> numbers, String prefix) {
   var max = 0;
@@ -268,8 +281,13 @@ int nextPlNumber(Iterable<String> numbers, String prefix) {
 String formatTtn(String input, String prefix, DateTime? loadingDate) {
   final s = input.trim();
   if (s.isEmpty || s.contains('/')) return s;
+  return '${ttnStart(prefix, loadingDate)}$s';
+}
+
+/// Начало номера ТТН маршрута до числа: «Т_09/25_» (подсказка в поле ТТН при приёме).
+String ttnStart(String prefix, DateTime? loadingDate) {
   final d = loadingDate ?? DateTime.now();
   final mm = d.month.toString().padLeft(2, '0');
   final yy = (d.year % 100).toString().padLeft(2, '0');
-  return '$prefix$mm/${yy}_$s';
+  return '$prefix$mm/${yy}_';
 }

@@ -220,6 +220,8 @@ class _WaybillPageState extends State<WaybillPage> {
   }
 
   Widget _form(AppController app, RoutePreset route) {
+    final autoCode = app.routeCode(route).isNotEmpty;
+    final season = app.seasons[app.routeSeasonId(route)]?.name;
     final openPl = car == null ? null : app.carHistory(car!.id).where((e) => !e.returned).firstOrNull;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Panel(
@@ -357,7 +359,7 @@ class _WaybillPageState extends State<WaybillPage> {
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                 decoration: InputDecoration(
                   labelText: 'Номер ПЛ',
-                  helperText: 'Следующий по реестру',
+                  helperText: season == null ? 'Следующий по реестру' : 'Следующий в сезоне «$season»',
                   suffixIcon: numberEdited
                       ? IconButton(
                           tooltip: 'Вернуть номер по порядку',
@@ -372,7 +374,16 @@ class _WaybillPageState extends State<WaybillPage> {
               ),
             ),
             const SizedBox(width: 10),
-            Expanded(child: TextField(controller: marsh, decoration: const InputDecoration(labelText: 'Маршрут в реестре'))),
+            Expanded(
+              child: TextField(
+                controller: marsh,
+                readOnly: autoCode,
+                decoration: InputDecoration(
+                  labelText: 'Маршрут в реестре',
+                  helperText: autoCode ? 'По буквам пунктов и груза' : 'Выберите пункты и груз в «Настройках»',
+                ),
+              ),
+            ),
           ]),
           const SizedBox(height: 12),
           Row(children: [
@@ -469,7 +480,10 @@ class _WaybillPageState extends State<WaybillPage> {
     final list = car != null ? app.carHistory(car!.id) : app.registry.take(20).toList();
     return Panel(
       title: car != null ? 'История ТС ${car!.number}' : 'Последние ПЛ',
-      trailing: Text('${list.length}', style: const TextStyle(color: C.muted)),
+      trailing: Tooltip(
+        message: 'Двойной щелчок по ПЛ — открыть в реестре для правки',
+        child: Text('${list.length}', style: const TextStyle(color: C.muted)),
+      ),
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
       fill: true,
       child: list.isEmpty
@@ -479,7 +493,10 @@ class _WaybillPageState extends State<WaybillPage> {
                 separatorBuilder: (_, _) => const Divider(),
                 itemBuilder: (_, i) {
                   final e = list[i];
-                  return ListTile(
+                  // Двойной щелчок — ПЛ открывается на вкладке «Реестр ПЛ» в приёме: ТТН, дни, тонны, карточка.
+                  return InkWell(
+                    onDoubleTap: () => app.openInRegistry.value = e,
+                    child: ListTile(
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     title: Row(children: [
@@ -496,6 +513,7 @@ class _WaybillPageState extends State<WaybillPage> {
                       '${app.carMarka(e.carId)} ${app.carNumber(e.carId)}'.trim(),
                       e.marsh,
                     ].where((s) => s.isNotEmpty).join(' · ')),
+                    ),
                   );
                 },
               ),
