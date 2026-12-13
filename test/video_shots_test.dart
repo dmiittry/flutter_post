@@ -99,19 +99,27 @@ void main() {
       ..['car-markas/'] = [
         {'id': 5, 'name': 'SHACMAN'}, {'id': 6, 'name': 'VOLVO'}, {'id': 7, 'name': 'КАМАЗ'}, {'id': 8, 'name': 'HOWO'},
       ]
-      ..['loading-points/'] = [{'id': 7, 'name': 'НГОК'}, {'id': 17, 'name': 'Якутск'}]
-      ..['unloading-points/'] = [{'id': 8, 'name': 'Нежданка'}, {'id': 18, 'name': 'Тополиное'}]
-      ..['gruzes/'] = [{'id': 9, 'name': 'Руда'}, {'id': 19, 'name': 'Сборный груз'}]
+      // Буквы пунктов и груза — как на сайте: из них сами складываются маршрут и номер ПЛ (ПТ-Р-24).
+      ..['loading-points/'] = [{'id': 7, 'name': 'Прогноз', 'short_name': 'П'}, {'id': 17, 'name': 'Якутск', 'short_name': 'Я'}]
+      ..['unloading-points/'] = [{'id': 8, 'name': 'Тополиная', 'short_name': 'Т'}, {'id': 18, 'name': 'Хандыга', 'short_name': 'Х'}]
+      ..['gruzes/'] = [{'id': 9, 'name': 'Руда', 'short_name': 'Р'}, {'id': 19, 'name': 'Сборный груз', 'short_name': 'С'}]
+      ..['seasons/'] = [
+        {'id': 1, 'name': '2027 зимний', 'date_start': _day(today.subtract(const Duration(days: 30))),
+          'date_end': _day(today.add(const Duration(days: 120))), 'is_active': true},
+      ]
       ..['organizations/'] = [{'id': 1, 'name': 'ООО «А-Групп»', 'short_name': 'А-Групп'}]
-      ..['customers/'] = [{'id': 1, 'name': 'ООО «Нежданинское»'}];
+      ..['customers/'] = [{'id': 1, 'name': 'ООО «Прогноз»'}];
     var nextId = 1;
     Map<String, dynamic> pl(String no, int driver, DateTime issued,
-        {DateTime? returned, String ttn = '', String? tonn, String? fuel, String marsh = 'НГОК-Нежданка', String dispatcher = 'Николаева С. С.'}) {
+        {DateTime? returned, DateTime? sent, String ttn = '', String? tonn, String? fuel, String marsh = 'ПТ-Р', String dispatcher = 'Николаева С. С.'}) {
       final d = drivers[driver]!;
       return {
         'id': nextId++, 'numberPL': no, 'dispatcher': dispatcher, 'driver': driver, 'number': d.$2, 'pod': d.$3,
-        'marsh': marsh, 'loading_point': marsh.startsWith('НГОК') ? 7 : 17, 'unloading_point': marsh.startsWith('НГОК') ? 8 : 18,
-        'gruz': marsh.startsWith('НГОК') ? 9 : 19, 'dataPOPL': _api(issued), 'dataSDPL': returned == null ? null : _api(returned),
+        'marsh': marsh, 'loading_point': marsh == 'ПТ-Р' ? 7 : 17, 'unloading_point': marsh == 'ПТ-Р' ? 8 : 18,
+        'gruz': marsh == 'ПТ-Р' ? 9 : 19, 'season': 1,
+        if (sent != null) 'sent_to_city_at': _api(sent),
+        if (sent != null)
+          'dispatch_info': '${_dm(sent)} Отправлен в город (Николаева С. С.): пачка 3, с водителем Захаровым', 'dataPOPL': _api(issued), 'dataSDPL': returned == null ? null : _api(returned),
         'numberTN': ttn, 'tonn': tonn, 'fuel_consumption': fuel, 'updated_at': _api(returned ?? issued),
         if (returned != null) 'loading_time': _api(issued.add(const Duration(hours: 5))),
         if (returned != null) 'unloading_time': _api(returned.subtract(const Duration(hours: 3))),
@@ -120,15 +128,15 @@ void main() {
 
     final mm = '${now.month.toString().padLeft(2, '0')}/${(now.year % 100).toString().padLeft(2, '0')}';
     site.registry.addAll([
-      pl('НГОК-124', 1, at(5, 9), returned: at(4, 7, 20), ttn: 'Т_${mm}_436', tonn: '40.100', fuel: '305.00'),
-      pl('НГОК-125', 6, at(4, 10), returned: at(3, 8, 10), ttn: 'Т_${mm}_437', tonn: '39.800', fuel: '298.50'),
-      pl('ЯК-14', 3, at(3, 11), returned: at(2, 9), marsh: 'Якутск', ttn: 'Т_${mm}_438', tonn: '18.000'),
-      pl('НГОК-126', 7, at(2, 9, 30)), // ТС Н124РТ14 так и не сдало — предупреждение при новой выдаче
-      pl('НГОК-127', 3, at(2, 12), returned: at(1, 18), ttn: 'Т_${mm}_440', tonn: '41.000', fuel: '312.00'),
-      pl('НГОК-128', 1, at(1, 9), returned: at(0, 6, 30), ttn: 'Т_${mm}_441', tonn: '40.500', fuel: '310.00'),
-      pl('НГОК-129', 4, at(1, 19)),
-      pl('НГОК-130', 2, at(0, 7, 40), dispatcher: 'Софронова В. Д.'),
-      pl('НГОК-131', 5, at(0, 8, 10), dispatcher: 'Софронова В. Д.'),
+      pl('ПТ-Р-24', 1, at(5, 9), returned: at(4, 7, 20), sent: at(2, 16, 5), ttn: 'Т_${mm}_436', tonn: '40.100', fuel: '305.00'),
+      pl('ПТ-Р-25', 6, at(4, 10), returned: at(3, 8, 10), sent: at(2, 16, 5), ttn: 'Т_${mm}_437', tonn: '39.800', fuel: '298.50'),
+      pl('ЯХ-С-4', 3, at(3, 11), returned: at(2, 9), marsh: 'ЯХ-С', ttn: 'Т_${mm}_438', tonn: '18.000'),
+      pl('ПТ-Р-26', 7, at(2, 9, 30)), // ТС Н124РТ14 так и не сдало — предупреждение при новой выдаче
+      pl('ПТ-Р-27', 3, at(2, 12), returned: at(1, 18), ttn: 'Т_${mm}_440', tonn: '41.000', fuel: '312.00'),
+      pl('ПТ-Р-28', 1, at(1, 9), returned: at(0, 6, 30), ttn: 'Т_${mm}_441', tonn: '40.500', fuel: '310.00'),
+      pl('ПТ-Р-29', 4, at(1, 19)),
+      pl('ПТ-Р-30', 2, at(0, 7, 40), dispatcher: 'Софронова В. Д.'),
+      pl('ПТ-Р-31', 5, at(0, 8, 10), dispatcher: 'Софронова В. Д.'),
     ]);
 
     final dir = (await tester.runAsync(() => Directory.systemTemp.createTemp('post_video_')))!;
@@ -140,9 +148,9 @@ void main() {
     addTearDown(() => Directory.current = cwd);
     app.setOutputDir(r'C:\Users\Диспетчер\Documents\Путевые листы');
     app.openAfterCreate = false;
-    app.saveRoute(RoutePreset(key: 'ngok', name: 'НГОК-Нежданка', prefix: 'НГОК-', ttnPrefix: 'Т_', marsh: 'НГОК-Нежданка',
+    app.saveRoute(RoutePreset(key: 'ngok', name: 'Тополиная', ttnPrefix: 'Т_', seasonId: 1,
         loadingPointId: 7, unloadingPointId: 8, cargoId: 9, organizationId: 1, customerId: 1, distance: '120', color: 1));
-    app.saveRoute(RoutePreset(key: 'ykt', name: 'Якутск', prefix: 'ЯК-', ttnPrefix: 'Т_', marsh: 'Якутск',
+    app.saveRoute(RoutePreset(key: 'ykt', name: 'Якутск', ttnPrefix: 'Т_', seasonId: 1,
         loadingPointId: 17, unloadingPointId: 18, cargoId: 19, color: 2));
     app.selectRoute('ngok');
 
@@ -250,9 +258,10 @@ void main() {
     await shot('home-dispatcher');
 
     // 3. Путевой лист: маршрут и водитель.
-    mark('ngok', find.text('НГОК-Нежданка').first);
+    mark('ngok', find.text('Тополиная').first);
     mark('ykt', find.text('Якутск').first);
     mark('number', field('Номер ПЛ'));
+    mark('marsh', field('Маршрут в реестре'));
     await shot('wb-route');
     final search = field('ФИО или номер машины');
     await type(search, 'сидор');
@@ -264,7 +273,19 @@ void main() {
     mark('search', search);
     mark('card', find.text('ФИО водителя'));
     mark('history', find.textContaining('История ТС'));
+    mark('histRow', find.text('ПТ-Р-28').last);
     await shot('wb-driver');
+    // Двойной щелчок по ПЛ в истории — он открывается в «Реестре ПЛ», в приёме.
+    await tester.tap(find.text('ПТ-Р-28').last);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(find.text('ПТ-Р-28').last);
+    await tester.pumpAndSettle();
+    mark('accept', find.text('Приём ПЛ'));
+    mark('found', find.text('ПЛ ПТ-Р-28'));
+    await shot('wb-open');
+    await tester.tap(find.text('Очистить').first); // приём снова пустой — для кадров реестра
+    await tester.pumpAndSettle();
+    await tab('Путевой лист');
     await tester.ensureVisible(find.text('Создать путевой лист'));
     await tester.pumpAndSettle();
     mark('number', field('Номер ПЛ'));
@@ -329,9 +350,11 @@ void main() {
     await tester.pumpAndSettle();
 
     final plNo = field('Номер путёвки');
-    await type(plNo, '129', enter: true);
+    await tester.tap(find.text('Очистить').first);
+    await tester.pumpAndSettle();
+    await type(plNo, '29', enter: true);
     mark('number', plNo);
-    mark('found', find.text('ПЛ НГОК-129'));
+    mark('found', find.text('ПЛ ПТ-Р-29'));
     mark('foundCar', find.textContaining('Заправлено по программе'));
     mark('ttn', field('Номер ТТН'));
     await shot('acc-found');
@@ -358,18 +381,64 @@ void main() {
     markIf('toast', find.byType(SnackBar));
     markIf('msg', find.textContaining('сохранён, ТТН'));
     mark('number', plNo);
-    mark('row', find.text('НГОК-129').last);
+    mark('row', find.text('ПТ-Р-29').last);
     await shot('acc-saved');
     await clearToasts();
 
     // Карточка ПЛ.
-    showRegistryCard(ctx(), app.registry.firstWhere((e) => e.numberPL == 'НГОК-129'));
+    showRegistryCard(ctx(), app.registry.firstWhere((e) => e.numberPL == 'ПТ-Р-29'));
     await tester.pumpAndSettle();
     mark('card', find.byType(Dialog));
     mark('buttons', find.text('Сменить водителя'));
     mark('print', find.text('Бланк ПЛ'));
     await shot('reg-card');
     await closeDialog();
+
+    // Отправка в город: «Сданы» → «Выделить сданные» → «Отправить в город» → комментарий.
+    await tester.tap(find.text('Сданы'));
+    await tester.pumpAndSettle();
+    mark('filters', find.text('Сданы'));
+    mark('select', find.text('Выделить сданные'));
+    await shot('send-list');
+    await tester.tap(find.text('Выделить сданные'));
+    await tester.pumpAndSettle();
+    mark('select', find.text('Выделить сданные'));
+    mark('send', find.textContaining('Отправить в город ('));
+    mark('table', find.text('№ ПЛ').first);
+    await shot('send-selected');
+    await tester.tap(find.textContaining('Отправить в город ('));
+    await tester.pumpAndSettle();
+    await tester.enterText(field('Комментарий'), 'пачка 4, с водителем Сидоровым');
+    await tester.pumpAndSettle();
+    mark('dialog', find.byType(AlertDialog));
+    mark('comment', field('Комментарий'));
+    mark('ok', find.text('Отправить'));
+    await shot('send-dialog');
+    await tester.tap(find.text('Отправить'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => app.syncNow());
+    await clearToasts();
+    await tester.tap(find.text('Все'));
+    await tester.pumpAndSettle();
+    mark('table', find.text('№ ПЛ').first);
+    mark('filters', find.text('Отправлены'));
+    await shot('send-all');
+    await tester.tap(find.text('Отправлены'));
+    await tester.pumpAndSettle();
+    mark('filters', find.text('Отправлены'));
+    mark('table', find.text('№ ПЛ').first);
+    await shot('send-sent');
+    showRegistryCard(ctx(), app.registry.firstWhere((e) => e.numberPL == 'ПТ-Р-28'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Снять отправку'));
+    await tester.pumpAndSettle();
+    mark('card', find.byType(Dialog));
+    mark('history', find.text('Отправка (история)'));
+    mark('cancel', find.text('Снять отправку'));
+    await shot('send-card');
+    await closeDialog();
+    await tester.tap(find.text('Все'));
+    await tester.pumpAndSettle();
 
     // 5. Водители, подрядчики, ТС.
     await tab('Водители');
@@ -404,7 +473,7 @@ void main() {
 
     // 7. Без интернета: запись ждёт в очереди.
     site.offline = true;
-    final e131 = app.registry.firstWhere((e) => e.numberPL == 'НГОК-131');
+    final e131 = app.registry.firstWhere((e) => e.numberPL == 'ПТ-Р-31');
     app.accept(e131, Acceptance(numberTN: 'Т_${mm}_443', tonn: '39.6'));
     await tester.runAsync(() => app.syncNow());
     await tester.pumpAndSettle();
@@ -430,7 +499,11 @@ void main() {
     await shot('settings');
     showRouteDialog(ctx(), app.routes.firstWhere((r) => r.key == 'ngok').copy());
     await tester.pumpAndSettle();
+    FocusManager.instance.primaryFocus?.unfocus(); // без мигающего курсора и «капли» выделения на кадре
+    await tester.pumpAndSettle();
     mark('dialog', find.byType(Dialog));
+    mark('marsh', field('Маршрут в реестре'));
+    mark('prefix', field('Приставка номера ПЛ'));
     await shot('route-edit');
     await closeDialog();
     await tester.scrollUntilVisible(find.text('Проверить обновления'), 300, scrollable: find.byType(Scrollable).first);
@@ -447,3 +520,7 @@ void main() {
     debugDisableShadows = true;
   });
 }
+
+String _day(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+String _dm(DateTime d) =>
+    '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
