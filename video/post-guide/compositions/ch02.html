@@ -1,0 +1,105 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #F8F6F1; font-family: "Inter", sans-serif; color: #1F2127; overflow: hidden; }
+    #root .glow { position: absolute; left: -200px; top: -260px; width: 1500px; height: 1100px;
+      background: radial-gradient(closest-side, rgba(216,179,109,0.16), rgba(216,179,109,0)); }
+    #root .mon { transform-origin: 50% 45%; position: absolute; left: 56.0px; top: 118.0px; width: 1161.6px; height: 853.9px; }
+    #root .frame { position: absolute; left: 0; top: 0; width: 1161.6px; height: 761.9px; border-radius: 20px; background: #2E3238;
+      box-shadow: 0 34px 80px rgba(46,50,56,0.26), inset 0 0 0 2px #454B54; }
+    #root .neck { position: absolute; left: 510.8px; top: 761.9px; width: 140px; height: 70px;
+      background: linear-gradient(#3A3F46, #2B2F35); clip-path: polygon(14% 0, 86% 0, 100% 100%, 0 100%); }
+    #root .base { position: absolute; left: 390.8px; top: 829.9px; width: 380px; height: 16px; border-radius: 10px;
+      background: #2B2F35; box-shadow: 0 14px 30px rgba(46,50,56,0.25); }
+    #root .screen { position: absolute; left: 12px; top: 12px; width: 1137.6px; height: 737.9px;
+      border-radius: 6px; overflow: hidden; background: #fff; }
+    #root .scale { position: absolute; left: 0; top: 0; width: 1440px; height: 934px; transform: scale(0.79); transform-origin: 0 0; }
+    #root .cam { position: absolute; left: 0; top: 0; width: 1440px; height: 934px; transform-origin: 0 0; }
+    #root .winbar { position: absolute; left: 0; top: 0; width: 1440px; height: 34px; background: #fff; border-bottom: 1px solid #E6E2DA;
+      display: flex; align-items: center; gap: 10px; padding-left: 14px; font-size: 15px; color: #33363B; font-family: "Inter", sans-serif; }
+    #root .wctl { margin-left: auto; display: flex; height: 34px; }
+    #root .wctl i { font-style: normal; width: 52px; display: flex; align-items: center; justify-content: center; font-size: 15px; color: #444; }
+    #root .shot { position: absolute; left: 0; top: 34px; width: 1440px; height: 900px; display: block; }
+    #root .hl { position: absolute; border: 4px solid #D8B36D; border-radius: 12px; opacity: 0; }
+    #root .ripple { position: absolute; width: 52px; height: 52px; border-radius: 50%; border: 4px solid #D8B36D;
+      background: rgba(216,179,109,0.3); opacity: 0; }
+    #root .cursor { position: absolute; left: -4px; top: -3px; width: 30px; height: 38px; opacity: 0;
+      filter: drop-shadow(0 3px 4px rgba(0,0,0,0.3)); transform-origin: 4px 3px; }
+    #root .paper { position: absolute; opacity: 0; background: #fff; padding: 8px; border-radius: 6px;
+      box-shadow: 0 30px 60px rgba(31,33,39,0.32), 0 0 0 1px #E3DED3; }
+    #root .paper img { width: 100%; display: block; }
+    #root .panel { position: absolute; left: 1262px; top: 0; width: 600px; height: 1080px; }
+    #root .head { position: absolute; left: 0; top: 92px; width: 600px; }
+    #root .kicker { font-size: 22px; font-weight: 700; letter-spacing: 0.08em; color: #94691C; }
+    #root .title { font-size: 50px; font-weight: 800; line-height: 1.08; letter-spacing: -0.02em; margin-top: 14px; opacity: 0; }
+    #root .toc { position: absolute; left: 0; top: 318px; width: 600px; }
+    #root .toc-i { font-size: 21px; line-height: 31px; color: #6B655A; font-weight: 500; }
+    #root .toc-i.on { color: #1F2127; font-weight: 700; }
+    #root .toc-n { display: inline-block; width: 40px; color: #857D6C; font-weight: 700; }
+    #root .toc-i.on .toc-n { color: #94691C; }
+    #root .cap { position: absolute; left: 0; bottom: 92px; width: 600px; padding-left: 24px; border-left: 6px solid #D8B36D;
+      font-size: 36px; font-weight: 600; line-height: 1.24; opacity: 0; }
+    #root .cap.small { font-size: 31px; }
+    #root .intro { position: absolute; left: 0; top: 220px; width: 600px; }
+    #root .logo { width: 160px; height: 160px; display: block; opacity: 0;
+      filter: drop-shadow(0 18px 34px rgba(52,57,64,0.3)); }
+    #root .big { font-size: 96px; font-weight: 900; letter-spacing: -0.035em; line-height: 0.98; margin-top: 34px; opacity: 0; }
+    #root .big2 { font-size: 64px; font-weight: 900; letter-spacing: -0.03em; line-height: 1.05; margin-top: 40px; opacity: 0; }
+    #root .sub2 { font-size: 34px; font-weight: 600; color: #6F6A60; margin-top: 22px; line-height: 1.25; opacity: 0; }
+    #root .sub2.gold { color: #94691C; }
+    #root .black { position: absolute; inset: 0; background: #000; opacity: 0; }
+  </style>
+  <div id="root" data-composition-id="ch02" data-width="1920" data-height="1080">
+    <div class="glow" data-layout-allow-overflow></div>
+    <div id="ch02-mon" class="mon">
+      <div class="neck"></div>
+      <div class="base"></div>
+      <div class="frame"></div>
+      <div class="screen" data-layout-allow-overflow data-layout-allow-overlap>
+        <div class="scale">
+          <div id="ch02-cam" class="cam">
+            <div class="winbar"><img src="assets/brand/app-icon.png" alt="" style="width:20px;height:20px;display:block"/><span data-layout-ignore>Пост А-Групп</span><div class="wctl"><i>&#8212;</i><i>&#9744;</i><i>&#10005;</i></div></div>
+            <img id="ch02-s1" class="shot" src="assets/shots/home.png" alt="" style="opacity:1"/>
+            <div id="ch02-b2" class="hl" style="left:-2.0px;top:32.0px;width:100.8px;height:904.0px;border-color:#D8B36D;box-shadow:0 0 0 2400px rgba(18,18,20,0.34);"></div>
+            <div id="ch02-b3" class="hl" style="left:895.5px;top:55.0px;width:118.2px;height:34.0px;border-color:#3C9A5F;box-shadow:0 0 0 2400px rgba(18,18,20,0.34);"></div>
+            <div id="ch02-b4" class="hl" style="left:1059.7px;top:55.5px;width:78.8px;height:33.0px;border-color:#D8B36D;box-shadow:0 0 0 2400px rgba(18,18,20,0.34);"></div>
+            <div id="ch02-b5" class="hl" style="left:1150.5px;top:44.0px;width:56.0px;height:56.0px;border-color:#D8B36D;box-shadow:0 0 0 2400px rgba(18,18,20,0.34);"></div>
+            <div id="ch02-b6" class="hl" style="left:1250.5px;top:55.5px;width:161.5px;height:33.0px;border-color:#E08A2E;box-shadow:0 0 0 2400px rgba(18,18,20,0.34);"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="panel" data-layout-allow-overlap>
+      <div id="ch02-head" class="head"><div id="ch02-kick" class="kicker">ПОСТ А-ГРУПП · ГЛАВА 2</div><div id="ch02-title" class="title">Главный экран</div></div><div id="ch02-toc" class="toc"><div class="toc-i"><span class="toc-n">1</span>Установка и вход</div><div class="toc-i on"><span class="toc-n">2</span>Главный экран</div><div class="toc-i"><span class="toc-n">3</span>Диспетчер смены</div><div class="toc-i"><span class="toc-n">4</span>Путевой лист: маршрут и водитель</div><div class="toc-i"><span class="toc-n">5</span>Выдать путевой лист</div><div class="toc-i"><span class="toc-n">6</span>Машина не сдала прошлый ПЛ</div><div class="toc-i"><span class="toc-n">7</span>Реестр ПЛ</div><div class="toc-i"><span class="toc-n">8</span>Приём ПЛ</div><div class="toc-i"><span class="toc-n">9</span>Карточка ПЛ</div><div class="toc-i"><span class="toc-n">10</span>Водители, подрядчики, ТС</div><div class="toc-i"><span class="toc-n">11</span>Отчёт за смену</div><div class="toc-i"><span class="toc-n">12</span>Работа без интернета</div><div class="toc-i"><span class="toc-n">13</span>Настройки</div></div>
+      <div id="ch02-c0" class="cap">Слева — вкладки программы</div><div id="ch02-c1" class="cap">Сверху — связь с сайтом, очередь и обновление</div><div id="ch02-c2" class="cap">Справа — диспетчер на смене: он попадает в каждый ПЛ</div>
+    </div>
+    
+    <div id="ch02-black" class="black"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#ch02-b2", {"opacity": 0, "scale": 1.05}, {"opacity": 1, "scale": 1, "duration": 0.3, "ease": "power2.out", "immediateRender": false}, 0.600);
+    tl.fromTo("#ch02-b2", {"opacity": 1}, {"opacity": 0, "duration": 0.25, "ease": "power2.in", "immediateRender": false}, 6.000);
+    tl.fromTo("#ch02-b3", {"opacity": 0, "scale": 1.05}, {"opacity": 1, "scale": 1, "duration": 0.3, "ease": "power2.out", "immediateRender": false}, 7.200);
+    tl.fromTo("#ch02-b3", {"opacity": 1}, {"opacity": 0, "duration": 0.25, "ease": "power2.in", "immediateRender": false}, 9.400);
+    tl.fromTo("#ch02-b4", {"opacity": 0, "scale": 1.05}, {"opacity": 1, "scale": 1, "duration": 0.3, "ease": "power2.out", "immediateRender": false}, 9.600);
+    tl.fromTo("#ch02-b4", {"opacity": 1}, {"opacity": 0, "duration": 0.25, "ease": "power2.in", "immediateRender": false}, 11.600);
+    tl.fromTo("#ch02-b5", {"opacity": 0, "scale": 1.05}, {"opacity": 1, "scale": 1, "duration": 0.3, "ease": "power2.out", "immediateRender": false}, 11.800);
+    tl.fromTo("#ch02-b5", {"opacity": 1}, {"opacity": 0, "duration": 0.25, "ease": "power2.in", "immediateRender": false}, 13.600);
+    tl.fromTo("#ch02-b6", {"opacity": 0, "scale": 1.05}, {"opacity": 1, "scale": 1, "duration": 0.3, "ease": "power2.out", "immediateRender": false}, 14.200);
+    tl.fromTo("#ch02-b6", {"opacity": 1}, {"opacity": 0, "duration": 0.25, "ease": "power2.in", "immediateRender": false}, 20.200);
+    tl.fromTo("#ch02-cam", {"x": 0.0, "y": 0.0, "scale": 1.0}, {"x": -1152.0, "y": 0, "scale": 1.8, "duration": 0.8, "ease": "power2.inOut", "immediateRender": false}, 6.800);
+    tl.fromTo("#ch02-cam", {"x": -1152.0, "y": 0, "scale": 1.8}, {"x": 0, "y": 0, "scale": 1, "duration": 0.8, "ease": "power2.inOut", "immediateRender": false}, 20.800);
+    tl.fromTo("#ch02-mon", {"scale": 1.0}, {"scale": 1.018, "duration": 24.0, "ease": "none", "immediateRender": false}, 0.000);
+    tl.fromTo("#ch02-title", {"opacity": 0, "x": -24}, {"opacity": 1, "x": 0, "duration": 0.5, "ease": "power3.out", "immediateRender": false}, 0.000);
+    tl.fromTo("#ch02-kick", {"opacity": 0}, {"opacity": 1, "duration": 0.3, "ease": "power1.out", "immediateRender": false}, 0.000);
+    tl.fromTo("#ch02-c0", {"opacity": 0, "y": 12}, {"opacity": 1, "y": 0, "duration": 0.25, "ease": "power2.out", "immediateRender": false}, 0.400);
+    tl.fromTo("#ch02-c0", {"opacity": 1}, {"opacity": 0, "duration": 0.2, "ease": "power1.in", "immediateRender": false}, 6.400);
+    tl.fromTo("#ch02-c1", {"opacity": 0, "y": 12}, {"opacity": 1, "y": 0, "duration": 0.25, "ease": "power2.out", "immediateRender": false}, 6.800);
+    tl.fromTo("#ch02-c1", {"opacity": 1}, {"opacity": 0, "duration": 0.2, "ease": "power1.in", "immediateRender": false}, 13.800);
+    tl.fromTo("#ch02-c2", {"opacity": 0, "y": 12}, {"opacity": 1, "y": 0, "duration": 0.25, "ease": "power2.out", "immediateRender": false}, 14.200);
+    tl.fromTo("#ch02-c2", {"opacity": 1}, {"opacity": 0, "duration": 0.2, "ease": "power1.in", "immediateRender": false}, 23.400);
+    tl.set({}, {}, 24.000);
+    window.__timelines["ch02"] = tl;
+  </script>
+</template>

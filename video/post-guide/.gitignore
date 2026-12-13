@@ -1,0 +1,6 @@
+.sessions.json
+.hyperframes/
+node_modules/
+renders/
+*.mp4
+.thumbnails/
