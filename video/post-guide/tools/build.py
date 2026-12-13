@@ -364,6 +364,27 @@ def main() -> None:
         factor = 1.0
         if vdur:
             factor = max(1.0, (vdur + 0.4 + 0.6) / ch["dur"])
+        # Фразы NN-1.mp3, NN-2.mp3… (их режет split_voice.py из agroup-site, video/driver-guide/tools):
+        # каждая встаёт на начало своего субтитра, субтитр сдвигается, если предыдущая фраза ещё звучит.
+        parts = [ROOT / "voice" / f"{ch['num']:02d}-{k}.mp3" for k in range(1, len(ch["subs"]) + 1)]
+        placed = []
+        if vdur and all(x.exists() for x in parts):
+            pdur = [media_duration(x) or 0.0 for x in parts]
+            for _ in range(3):
+                placed, end = [], 0.0
+                for (a, _b, _t), d in zip(ch["subs"], pdur):
+                    st = max(a * factor, end + 0.25 if placed else a * factor)
+                    placed.append((st, d)); end = st + d
+                need = (end + 0.6) / ch["dur"]
+                if need <= factor + 1e-6:
+                    break
+                factor = need
+            subs = []
+            for k, ((a, b, text), (st, d)) in enumerate(zip(ch["subs"], placed)):
+                nxt = placed[k + 1][0] - 0.15 if k + 1 < len(placed) else ch["dur"] * factor - 0.2
+                fin = min(nxt, max(b * factor, st + d + 0.3))
+                subs.append([round(st / factor, 3), round(fin / factor, 3), text])
+            ch = {**ch, "subs": subs}
         doc, dur, click_times = build_chapter(ch, chapters, factor)
         cid = f"ch{ch['num']:02d}"
         (ROOT / "compositions" / f"{cid}.html").write_text(doc, encoding="utf-8")
@@ -374,7 +395,11 @@ def main() -> None:
         for k, ct in enumerate(click_times):
             audios.append(f'      <audio id="click-{cid}-{k}" class="clip" src="assets/sfx/click.wav" data-start="{t0 + ct:.2f}"\n'
                           f'        data-duration="0.06" data-track-index="6" data-volume="0.35"></audio>')
-        if vdur:
+        if placed:
+            for k, ((st, d), x) in enumerate(zip(placed, parts), 1):
+                audios.append(f'      <audio id="voice-{cid}-{k}" class="clip" src="voice/{x.name}" data-start="{t0 + st:.2f}"\n'
+                              f'        data-duration="{d:.2f}" data-track-index="5" data-volume="1"></audio>')
+        elif vdur:
             audios.append(f'      <audio id="voice-{cid}" class="clip" src="voice/{vpath.name}" data-start="{t0 + 0.4:.2f}"\n'
                           f'        data-duration="{vdur:.2f}" data-track-index="5" data-volume="1"></audio>')
         for a, b, text in ch["subs"]:
@@ -383,7 +408,7 @@ def main() -> None:
         if ch.get("panel", "chapter") == "chapter" or i == 0:
             m, s = divmod(int(t0), 60)
             yt.append(f"{m:02d}:{s:02d} {ch['title'] if i else 'Начало'}")
-        print(f"{cid}  {t0:7.2f}  {dur:6.2f} s  x{factor:.2f}  {ch['title']}" + (f"  (голос {vdur:.1f} с)" if vdur else ""))
+        print(f"{cid}  {t0:7.2f}  {dur:6.2f} s  x{factor:.2f}  {ch['title']}" + (f"  (голос {vdur:.1f} с" + (f", фраз {len(placed)})" if placed else ")") if vdur else ""))
         t0 += dur
 
     index = f'''<!doctype html>
