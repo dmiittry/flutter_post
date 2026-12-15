@@ -19,7 +19,7 @@ import 'sync.dart';
 import 'updater.dart';
 import 'waybill.dart';
 
-const appVersion = '1.0.2';
+const appVersion = '1.0.3';
 const defaultServer = 'https://agroup14.ru';
 
 /// Черновик путевого листа с вкладки «Путевой лист».
