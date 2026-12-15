@@ -7,6 +7,7 @@ import 'package:agroup_post/core/api.dart';
 import 'package:agroup_post/core/controller.dart';
 import 'package:agroup_post/core/db.dart';
 import 'package:agroup_post/core/models.dart';
+import 'package:agroup_post/core/updater.dart';
 import 'package:agroup_post/main.dart';
 import 'package:agroup_post/ui/contractors_page.dart';
 import 'package:agroup_post/ui/drivers_page.dart';
@@ -14,6 +15,7 @@ import 'package:agroup_post/ui/home.dart';
 import 'package:agroup_post/ui/queue_dialog.dart';
 import 'package:agroup_post/ui/registry_page.dart';
 import 'package:agroup_post/ui/settings_page.dart';
+import 'package:agroup_post/ui/update.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -143,6 +145,20 @@ void main() {
     await tester.tap(find.text('Отправлены'));
     await shot('03c_otpravleny');
     expect(find.text('НН-Р-120'), findsWidgets);
+
+    // Фильтр по нескольким маршрутам с поиском.
+    await tester.tap(find.byKey(const ValueKey('route-filter')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('route-search')), 'нн');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Отметить найденные'));
+    await shot('03d_marshruty');
+    await tester.tap(find.text('Показать'));
+    await tester.pumpAndSettle();
+    expect(find.text('Маршруты: НН-Р'), findsOneWidget);
+    await tester.tap(find.byTooltip('Все маршруты'));
+    await tester.pumpAndSettle();
+    expect(find.text('Маршруты: все'), findsOneWidget);
     await tester.tap(find.text('Все').first);
     await tester.pumpAndSettle();
     expect(find.text('НН-Р-121'), findsWidgets);
@@ -208,6 +224,25 @@ void main() {
     expect(find.textContaining('Приём ПЛ НН-Р-121'), findsOneWidget);
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
+
+    // Обновление качается в фоне: окно сворачивается, в шапке — проценты.
+    app.update = UpdateInfo(
+        version: '1.0.3', file: 'post-agroup-setup-1.0.3.exe', size: 12 * 1024 * 1024, sha256: '0' * 64,
+        minVersion: '1.0.0', notes: 'Удаление ПЛ, фильтр маршрутов, докачка обновления', publishedAt: '',
+        url: Uri.parse('https://agroup14.ru/downloads/post/post-agroup-setup-1.0.3.exe'));
+    app.updateProgress = 0.45;
+    app.updateGot = (12 * 1024 * 1024 * 0.45).round();
+    app.updateError = 'Связь прервалась на 45% — загрузка продолжится сама';
+    app.notifyListeners();
+    showUpdateDialog(ctx);
+    await shot('16_obnovlenie');
+    expect(find.text('Обновление 1.0.3: 45%'), findsOneWidget);
+    expect(find.text('Свернуть'), findsOneWidget);
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+    app.update = null;
+    app.updateError = null;
+    app.notifyListeners();
   });
 }
 

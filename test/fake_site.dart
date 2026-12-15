@@ -84,9 +84,44 @@ class FakeSite {
       }
       return _json({'updated': updated, 'missing': [for (final i in ids) if (!rows.any((r) => r['id'] == i)) i], 'results': rows});
     }
+    if (path == 'registries/ids/' && req.method == 'GET') {
+      final ids = [for (final r in registry) r['id'] as int]..sort();
+      final ranges = <List<int>>[];
+      for (final id in ids) {
+        if (ranges.isNotEmpty && ranges.last[1] == id - 1) {
+          ranges.last[1] = id;
+        } else {
+          ranges.add([id, id]);
+        }
+      }
+      return _json({'count': ids.length, 'ranges': ranges});
+    }
     final m = RegExp(r'^registries/(\d+)/$').firstMatch(path);
+    final found = m == null ? null : registry.where((r) => r['id'] == int.parse(m.group(1)!)).firstOrNull;
+    if (m != null && found == null) return _json({'detail': 'Страница не найдена.'}, 404);
+    if (m != null && req.method == 'GET') return _json(found!);
+    if (m != null && req.method == 'DELETE') {
+      if (found!['fuel_lock'] == true) return _json({'detail': 'По ПЛ уже есть заправки ГСМ (1) — удалить нельзя.'}, 409);
+      registry.remove(found);
+      return http.Response('', 204);
+    }
+    // Водители, ТС, подрядчики: создание и правка (как DRF: ответ — вся запись).
+    final ref = RegExp(r'^(drivers|cars|podryads)/(?:(\d+)/)?$').firstMatch(path);
+    if (ref != null && (req.method == 'POST' || req.method == 'PATCH')) {
+      final list = refs['${ref.group(1)}/']!;
+      final body = Map<String, dynamic>.from(jsonDecode(req.body) as Map);
+      if (body['full_name'] == 'ПЛОХОЙ') return _json({'full_name': ['Недопустимое ФИО.']}, 400);
+      if (req.method == 'POST') {
+        final row = {...body, 'id': 1000 + list.length};
+        list.add(row);
+        return _json(row, 201);
+      }
+      final row = list.firstWhere((r) => r['id'] == int.parse(ref.group(2)!));
+      row.addAll(body);
+      return _json(row);
+    }
     if (m != null && req.method == 'PATCH') {
-      final row = registry.firstWhere((r) => r['id'] == int.parse(m.group(1)!));
+      final row = found!;
       row.addAll(Map<String, dynamic>.from(jsonDecode(req.body) as Map));
       row['updated_at'] = _now();
       return _json(row);

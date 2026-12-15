@@ -118,4 +118,45 @@ void main() {
     await expectLater(longer.download(info), throwsA(isA<UpdateError>()));
     expect(tmp.listSync(), isEmpty);
   });
+
+  test('обрыв связи: загрузка продолжается с того же места (Range), старые версии убираются', () async {
+    final m = await signManifest(manifest(), seed);
+    final ranges = <String?>[];
+    var breakAt = 120000;
+    final u = Updater(
+      publicKey: publicKey,
+      downloadDir: tmp,
+      client: MockClient.streaming((req, _) async {
+        if (req.url.path.endsWith('latest.json')) {
+          return http.StreamedResponse(Stream.value(utf8.encode(jsonEncode(m))), 200);
+        }
+        final range = req.headers['Range'];
+        ranges.add(range);
+        final from = range == null ? 0 : int.parse(RegExp(r'bytes=(\d+)-').firstMatch(range)!.group(1)!);
+        final data = setup.sublist(from);
+        final stop = breakAt;
+        breakAt = 1 << 30;
+        Stream<List<int>> body() async* {
+          for (var i = 0; i < data.length; i += 10000) {
+            if (from + i >= stop) throw const SocketException('обрыв');
+            yield data.sublist(i, (i + 10000).clamp(0, data.length));
+          }
+        }
+
+        return http.StreamedResponse(body(), range == null ? 200 : 206);
+      }),
+    );
+    final info = (await u.check(manifestUrl, '1.0.0'))!;
+    await expectLater(u.download(info), throwsA(isA<UpdateError>().having((e) => e.message, 'message', contains('продолжится'))));
+    expect(await u.downloaded(info), 120000);
+    final file = await u.download(info);
+    expect(ranges, [null, 'bytes=120000-']);
+    expect(await file.readAsBytes(), setup);
+
+    // Установлена эта версия — её установщик убирается, недокачанный новый остался бы.
+    File('${tmp.path}/post-agroup-setup-1.0.9.exe.part').writeAsBytesSync([1, 2, 3]);
+    await u.cleanup('1.0.1');
+    expect(file.existsSync(), isFalse);
+    expect(File('${tmp.path}/post-agroup-setup-1.0.9.exe.part').existsSync(), isTrue);
+  });
 }

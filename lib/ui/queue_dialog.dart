@@ -15,8 +15,18 @@ class _QueueDialog extends StatelessWidget {
 
   String _what(AppController app, OutboxItem i) {
     final e = app.db.registryByUuid(i.ref);
-    final n = e?.numberPL ?? '${i.body['numberPL'] ?? ''}';
+    final n = e?.numberPL ?? '${i.body['numberPL'] ?? i.body['number'] ?? ''}';
+    String refName() {
+      final f = Map<String, dynamic>.from(i.body['fields'] as Map? ?? const {});
+      final what = const {'drivers': 'водитель', 'cars': 'ТС', 'contractors': 'подрядчик'}['${i.body['kind']}'] ?? '';
+      final name = '${f['full_name'] ?? f['number'] ?? f['org_name'] ?? ''}'.trim();
+      return '$what${name.isEmpty ? '' : ' $name'}';
+    }
+
     return switch (i.op) {
+      'registry_delete' => 'Удаление ПЛ $n',
+      'ref_create' => 'Новый ${refName()}',
+      'ref_patch' => 'Изменение: ${refName()}',
       'registry_create' => 'Новый ПЛ $n',
       'registry_patch' => const ['dataSDPL', 'numberTN', 'tonn'].any(i.body.containsKey) ? 'Приём ПЛ $n' : 'Изменение ПЛ $n',
       'registry_send_city' => '${i.body['cancel'] == true ? 'Снять отправку' : 'Отправка в город'}: '
@@ -67,9 +77,13 @@ class _QueueDialog extends StatelessWidget {
                           final ok = await confirm(
                             context,
                             'Отменить запись?',
-                            it.op == 'registry_create'
-                                ? 'ПЛ не попадёт на сайт и будет убран из реестра этого ПК. Бланк Excel останется в папке.'
-                                : 'Изменение не попадёт на сайт; при следующей сверке вернутся данные сайта.',
+                            switch (it.op) {
+                              'registry_create' =>
+                                'ПЛ не попадёт на сайт и будет убран из реестра этого ПК. Бланк Excel останется в папке.',
+                              'registry_delete' => 'ПЛ не будет удалён и снова появится в реестре.',
+                              'ref_create' => 'Запись не попадёт на сайт и будет убрана с этого ПК.',
+                              _ => 'Изменение не попадёт на сайт; при следующей сверке вернутся данные сайта.',
+                            },
                             ok: 'Отменить запись',
                             danger: true,
                           );

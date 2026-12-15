@@ -95,6 +95,8 @@ class PostApi {
   Future<ApiResponse> patch(String path, Object body) =>
       _send(() => _client.patch(uri(path), headers: _headers, body: jsonEncode(body)));
 
+  Future<ApiResponse> delete(String path) => _send(() => _client.delete(uri(path), headers: _headers));
+
   /// Весь список (страницы DRF по 1000 записей, или сразу список).
   Future<List<Map<String, dynamic>>> getAll(String path, [Map<String, String>? query]) async {
     final out = <Map<String, dynamic>>[];

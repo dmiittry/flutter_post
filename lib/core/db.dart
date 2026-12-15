@@ -15,7 +15,8 @@ class OutboxItem {
 
   final int seq;
 
-  /// registry_create — новый ПЛ; registry_patch — изменение ПЛ (приём, правка).
+  /// registry_create — новый ПЛ; registry_patch — изменение ПЛ (приём, правка); registry_delete — удаление;
+  /// registry_send_city — отправка в город пачкой; ref_create / ref_patch — водитель, ТС или подрядчик.
   final String op;
 
   /// Ключ записи реестра (uuid).
@@ -138,6 +139,53 @@ class LocalDb {
         [kind.name, j['id'], kind.nameOf(j), kind.searchOf(j), jsonEncode(j)]);
   }
 
+  Map<String, dynamic>? ref(RefKind kind, int id) {
+    final rs = db.select('SELECT data FROM refs WHERE kind = ? AND id = ?', [kind.name, id]);
+    return rs.isEmpty ? null : Map<String, dynamic>.from(jsonDecode(rs.first['data'] as String) as Map);
+  }
+
+  void deleteRef(RefKind kind, int id) => db.execute('DELETE FROM refs WHERE kind = ? AND id = ?', [kind.name, id]);
+
+  /// Записи справочника, изменённые или созданные на этом ПК без связи (ещё не на сайте).
+  List<Map<String, dynamic>> pendingRefs(RefKind kind) => [
+        for (final r in db.select("SELECT data FROM refs WHERE kind = ? AND data LIKE '%\"_pending\":true%'", [kind.name]))
+          Map<String, dynamic>.from(jsonDecode(r['data'] as String) as Map)
+      ];
+
+  /// Новый временный id для записи справочника, созданной без связи (отрицательный, не совпадёт с сайтом).
+  int nextTempId() {
+    final next = (int.tryParse(getString('temp_id') ?? '') ?? 0) - 1;
+    setString('temp_id', '$next');
+    return next;
+  }
+
+  /// Запись справочника создана на сайте: временный id заменить настоящим везде — в очереди,
+  /// справочниках и копии реестра.
+  void remapTempId(String kind, int temp, int id) {
+    Object? fix(Object? v) => switch (v) {
+          int x when x == temp => id,
+          List l => [for (final x in l) fix(x)],
+          Map m => {for (final e in m.entries) e.key: fix(e.value)},
+          _ => v,
+        };
+    for (final r in db.select('SELECT seq, ref, body FROM outbox')) {
+      final body = jsonDecode(r['body'] as String);
+      final fixed = fix(body);
+      final ref = r['ref'] == '$kind:$temp' ? '$kind:$id' : r['ref'] as String;
+      if (jsonEncode(fixed) != r['body'] || ref != r['ref']) {
+        db.execute('UPDATE outbox SET body = ?, ref = ? WHERE seq = ?', [jsonEncode(fixed), ref, r['seq']]);
+      }
+    }
+    for (final r in db.select('SELECT kind, id, data FROM refs WHERE data LIKE ?', ['%$temp%'])) {
+      final fixed = fix(jsonDecode(r['data'] as String)) as Map;
+      db.execute('UPDATE refs SET data = ? WHERE kind = ? AND id = ?', [jsonEncode(fixed), r['kind'], r['id']]);
+    }
+    for (final r in db.select('SELECT uuid, data FROM registry WHERE data LIKE ?', ['%$temp%'])) {
+      final data = Map<String, dynamic>.from(fix(jsonDecode(r['data'] as String)) as Map);
+      db.execute('UPDATE registry SET data = ?, car_id = ? WHERE uuid = ?', [jsonEncode(data), data['number'], r['uuid']]);
+    }
+  }
+
   List<Map<String, dynamic>> refs(RefKind kind) => [
         for (final r in db.select('SELECT data FROM refs WHERE kind = ? ORDER BY name COLLATE NOCASE, id', [kind.name]))
           Map<String, dynamic>.from(jsonDecode(r['data'] as String) as Map)
@@ -170,6 +218,9 @@ class LocalDb {
     final rs = db.select('SELECT * FROM registry WHERE id = ?', [id]);
     return rs.isEmpty ? null : _entry(rs.first);
   }
+
+  /// id всех ПЛ копии, уже записанных на сайте.
+  Set<int> registryIds() => {for (final r in db.select('SELECT id FROM registry WHERE id IS NOT NULL')) r['id'] as int};
 
   List<String> registryNumbers() => [for (final r in db.select('SELECT number FROM registry')) r['number'] as String];
 
@@ -255,6 +306,12 @@ class LocalDb {
         DateTime.parse(r['created_at'] as String),
       );
 
+  /// Запись очереди как она сейчас в базе (тело могло обновиться: временный id заменён настоящим).
+  OutboxItem? outboxItem(int seq) {
+    final rs = db.select('SELECT * FROM outbox WHERE seq = ?', [seq]);
+    return rs.isEmpty ? null : _item(rs.first);
+  }
+
   List<OutboxItem> outbox() => [for (final r in db.select('SELECT * FROM outbox ORDER BY seq')) _item(r)];
 
   List<OutboxItem> outboxFor(String ref) =>
@@ -270,6 +327,8 @@ class LocalDb {
 
   void outboxUpdate(int seq, Map<String, dynamic> body) =>
       db.execute("UPDATE outbox SET body = ?, status = 'pending', error = NULL WHERE seq = ?", [jsonEncode(body), seq]);
+
+  void outboxRemoveFor(String ref, String op) => db.execute('DELETE FROM outbox WHERE ref = ? AND op = ?', [ref, op]);
 
   void outboxRetry(int seq) => db.execute("UPDATE outbox SET status = 'pending', error = NULL WHERE seq = ?", [seq]);
 }

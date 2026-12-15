@@ -211,7 +211,7 @@ class _DriverCard extends StatelessWidget {
   }
 }
 
-/// Добавить или изменить водителя на сайте (нужна связь).
+/// Добавить или изменить водителя (без связи — в очередь, уйдёт на сайт сам).
 Future<void> showDriverDialog(BuildContext context, Driver? d) =>
     showDialog<void>(context: context, builder: (_) => _DriverDialog(d));
 

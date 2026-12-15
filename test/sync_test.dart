@@ -1,0 +1,170 @@
+// Сверка с сайтом, удаление ПЛ, справочники без связи.
+import 'dart:io';
+
+import 'package:agroup_post/core/api.dart';
+import 'package:agroup_post/core/controller.dart';
+import 'package:agroup_post/core/db.dart';
+import 'package:agroup_post/core/models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+
+import 'fake_site.dart';
+
+void main() {
+  setUpAll(() => initializeDateFormatting('ru'));
+
+  late Directory tmp;
+  late FakeSite site;
+  late AppController app;
+
+  setUp(() async {
+    tmp = Directory.systemTemp.createTempSync('post_sync');
+    site = FakeSite();
+    app = AppController.test(LocalDb.memory(), site.client, tmp);
+    app.api.credentials = const Credentials.token('test');
+    app.setOutputDir(tmp.path);
+    app.setTemplatePath(File('assets/shablon.xlsx').absolute.path);
+    app.openAfterCreate = false;
+    await app.refreshAll(fullRegistry: true);
+  });
+  tearDown(() {
+    app.dispose();
+    tmp.deleteSync(recursive: true);
+  });
+
+  WaybillDraft draft(String number, {int driverId = 1, int? carId}) {
+    final d = app.driverById[driverId]!;
+    return WaybillDraft(
+      route: app.currentRoute,
+      numberPl: number,
+      dateFrom: DateTime(2026, 12, 9),
+      dateTo: DateTime(2026, 12, 19),
+      driver: d,
+      car: app.carById[carId ?? d.carIds.first],
+      contractor: app.contractorOfDriver(d),
+      loadingPlace: 'НГОК',
+      unloadingPlace: 'Нежданка',
+      distance: '120',
+      marsh: 'НГОК-Нежданка',
+      dispatcher: app.dispatcher,
+    );
+  }
+
+  Map<String, dynamic> siteRow(int id, String no) => {
+        'id': id, 'numberPL': no, 'driver': 1, 'number': 10, 'marsh': 'НН-Р', 'updated_at': '2026-12-01T09:00:00',
+        'dataPOPL': '2026-12-01T09:00:00',
+      };
+
+  test('ПЛ, удалённый на сайте, исчезает на посту при сверке; пропущенный — догружается', () async {
+    site.registry.addAll([siteRow(1, 'НН-Р-1'), siteRow(2, 'НН-Р-2'), siteRow(3, 'НН-Р-3')]);
+    await app.refreshAll(fullRegistry: true);
+    expect(app.registry.map((e) => e.numberPL), containsAll(['НН-Р-1', 'НН-Р-2', 'НН-Р-3']));
+
+    // На сайте ПЛ 2 удалили, а ПЛ 4 добавили «задним числом» (старый updated_at — обычная выборка его не видит).
+    site.registry.removeWhere((r) => r['id'] == 2);
+    site.registry.add(siteRow(4, 'НН-Р-4'));
+    await app.refreshAll();
+    final numbers = app.registry.map((e) => e.numberPL).toSet();
+    expect(numbers.contains('НН-Р-2'), isFalse);
+    expect(numbers.contains('НН-Р-4'), isTrue);
+    expect(site.requests, contains('GET registries/ids/'));
+  });
+
+  test('удаление ПЛ: без связи — сразу пропадает и ждёт в очереди, со связью — удаляется на сайте', () async {
+    await app.createWaybill(draft('1'));
+    await app.createWaybill(draft('2'));
+    await app.syncNow();
+    expect(site.registry, hasLength(2));
+
+    site.offline = true;
+    app.deleteRegistry(app.registry.firstWhere((e) => e.numberPL == '1'));
+    await pumpEventQueue();
+    expect(app.registry.map((e) => e.numberPL), ['2']);
+    expect(app.outbox.single.op, 'registry_delete');
+    expect(site.registry, hasLength(2));
+
+    site.offline = false;
+    await app.syncNow();
+    expect(app.outbox, isEmpty);
+    expect(site.registry.map((r) => r['numberPL']), ['2']);
+    expect(app.registry.map((e) => e.numberPL), ['2']);
+  });
+
+  test('ещё не отправленный ПЛ удаляется только на посту; ПЛ с заправками сайт не даёт удалить', () async {
+    site.offline = true;
+    await app.createWaybill(draft('5'));
+    app.deleteRegistry(app.registry.single);
+    expect(app.registry, isEmpty);
+    expect(app.outbox, isEmpty);
+    await pumpEventQueue();
+
+    site.offline = false;
+    await app.createWaybill(draft('6'));
+    await app.syncNow();
+    expect(site.registry.map((r) => r['numberPL']), ['6']);
+    site.registry.single['fuel_lock'] = true;
+    app.deleteRegistry(app.registry.single);
+    await app.syncNow();
+    // ПЛ вернулся в реестр с причиной, запись в очереди — с ошибкой.
+    final e = app.registry.single;
+    expect(e.numberPL, '6');
+    expect(e.error, contains('заправки ГСМ'));
+    expect(app.outbox.single.failed, isTrue);
+    app.cancelOutbox(app.outbox.single);
+    expect(app.outbox, isEmpty);
+    expect(app.registry.single.deleted, isFalse);
+  });
+
+  test('водитель и ТС без связи: временный номер, ПЛ на нового водителя уходит после него', () async {
+    site.offline = true;
+    final car = await app.saveCar(null, {'number': 'Х777ХХ14', 'marka': 5, 'model': 6});
+    expect(car.id, lessThan(0));
+    final d = await app.saveDriver(null, {'full_name': 'СИДОРОВ СИДОР', 'cars': [car.id], 'contractor': 100});
+    expect(d.id, lessThan(0));
+    expect(app.searchDrivers('сидор').single.id, d.id);
+    await app.createWaybill(draft('7', driverId: d.id, carId: car.id));
+    expect(app.outbox.map((o) => o.op), ['ref_create', 'ref_create', 'registry_create']);
+
+    // Связь вернулась: сначала ТС, потом водитель (с настоящим id ТС), потом ПЛ с настоящими id.
+    site.offline = false;
+    await app.syncNow();
+    expect(app.outbox, isEmpty);
+    final siteCar = site.refs['cars/']!.firstWhere((c) => c['number'] == 'Х777ХХ14');
+    final siteDriver = site.refs['drivers/']!.firstWhere((x) => x['full_name'] == 'СИДОРОВ СИДОР');
+    expect(siteDriver['cars'], [siteCar['id']]);
+    final pl = site.registry.firstWhere((r) => r['numberPL'] == '7');
+    expect(pl['driver'], siteDriver['id']);
+    expect(pl['number'], siteCar['id']);
+    expect(app.registry.single.driverId, siteDriver['id']);
+    expect(app.driverById[siteDriver['id']]?.fullName, 'СИДОРОВ СИДОР');
+    expect(app.drivers.where((x) => x.id < 0), isEmpty);
+
+    // Правка без связи переживает обновление справочников и уходит PATCH-ем.
+    site.offline = true;
+    await app.saveDriver(siteDriver['id'] as int, {'phone_1': '+7 914 000-00-00'});
+    site.offline = false;
+    await app.sync.pullRefs();
+    expect(app.db.ref(RefKind.drivers, siteDriver['id'] as int)!['phone_1'], '+7 914 000-00-00');
+    await app.syncNow();
+    expect(siteDriver['phone_1'], '+7 914 000-00-00');
+    expect(app.outbox, isEmpty);
+  });
+
+  test('со связью справочник сохраняется сразу, ошибка сайта — здесь же', () async {
+    final d = await app.saveDriver(null, {'full_name': 'НОВИКОВ НИКИТА', 'cars': [10]});
+    expect(d.id, greaterThan(0));
+    expect(app.outbox, isEmpty);
+    await expectLater(app.saveDriver(null, {'full_name': 'ПЛОХОЙ'}), throwsA(isA<ApiError>()));
+  });
+
+  test('ПЛ удалили, пока он создавался на сайте, — удаляется и там', () async {
+    final created = app.createWaybill(draft('8')); // запрос на сайт уходит сразу
+    await created;
+    app.deleteRegistry(app.registry.single); // ответ сайта ещё не обработан
+    await pumpEventQueue();
+    await app.syncNow();
+    expect(app.registry, isEmpty);
+    expect(app.outbox, isEmpty);
+    expect(site.registry, isEmpty);
+  });
+}

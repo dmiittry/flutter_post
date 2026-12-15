@@ -10,13 +10,17 @@ class PushResult {
   int failed = 0;
   bool offline = false;
   bool unauthorized = false;
+
+  /// Ушли правки водителей, ТС или подрядчиков — справочники в памяти пора перечитать.
+  bool refs = false;
 }
 
 /// Копия справочников и реестра сайта на ПК и отправка очереди.
 ///
 /// Первый раз реестр скачивается целиком. Дальше каждые несколько секунд приходят только ПЛ,
 /// изменённые на сайте (`updated_after`) — новые ПЛ с других постов, приём, правки в админке.
-/// Раз в сутки реестр сверяется целиком: удалённые на сайте ПЛ убираются из копии.
+/// Каждые пару минут копия сверяется со списком id сайта ([reconcileIds]): удалённые на сайте ПЛ
+/// убираются, пропущенные догружаются. Раз в сутки реестр ещё и скачивается целиком.
 class SyncService {
   SyncService(this.db, this.api, this.log);
 
@@ -38,7 +42,12 @@ class SyncService {
     }
     db.transaction(() {
       for (final e in loaded.entries) {
+        // Свои правки без связи ещё в очереди — остаются поверх данных сайта.
+        final mine = db.pendingRefs(e.key);
         db.replaceRefs(e.key, e.value);
+        for (final j in mine) {
+          db.putRef(e.key, j);
+        }
       }
       db.setString('refs_at', DateTime.now().toIso8601String());
     });
@@ -78,11 +87,56 @@ class SyncService {
     return fresh;
   }
 
+  /// Сверить копию со списком id сайта: убрать удалённые на сайте ПЛ, догрузить пропущенные.
+  /// Возвращает, сколько ПЛ убрано и догружено. Старый сайт без этого запроса — ничего не делает.
+  Future<({int dropped, int added})> reconcileIds() async {
+    final ApiResponse r;
+    try {
+      r = await api.get('registries/ids/');
+    } on ApiError catch (e) {
+      if (e.status == 404) return (dropped: 0, added: 0);
+      rethrow;
+    }
+    final server = <int>{};
+    for (final x in (r.map['ranges'] as List? ?? const [])) {
+      if (x is! List || x.length != 2 || x[0] is! int || x[1] is! int) continue;
+      for (var i = x[0] as int; i <= (x[1] as int); i++) {
+        server.add(i);
+      }
+    }
+    if (server.isEmpty && (r.map['count'] ?? 0) != 0) return (dropped: 0, added: 0);
+    final dropped = db.transaction(() => db.dropRegistryExcept(server));
+    if (dropped > 0) log.info('Из копии реестра убраны удалённые на сайте ПЛ: $dropped');
+    final missing = server.difference(db.registryIds()).toList()..sort();
+    var added = 0;
+    if (missing.length > 60) {
+      // Пропущено много — проще скачать реестр заново при следующем шаге.
+      db.setString('reg_full_at', null);
+    } else {
+      for (final id in missing) {
+        try {
+          final row = (await api.get('registries/$id/')).map;
+          if (row['id'] is int) {
+            db.transaction(() => db.putServerRegistry(row));
+            added++;
+          }
+        } on ApiError catch (e) {
+          if (e.status != 404) rethrow; // удалили, пока сверяли
+        }
+      }
+      if (added > 0) log.info('В копию реестра догружены пропущенные ПЛ: $added');
+    }
+    db.setString('reg_ids_at', DateTime.now().toIso8601String());
+    return (dropped: dropped, added: added);
+  }
+
   /// Отправить очередь по порядку. Без связи — остановиться; ошибка данных — отметить запись и идти дальше.
   Future<PushResult> push() async {
     final result = PushResult();
     final blocked = <String>{};
-    for (final item in db.outbox()) {
+    for (final queued in db.outbox()) {
+      final item = db.outboxItem(queued.seq);
+      if (item == null) continue; // уже отправлена вместе с другой записью
       if (item.failed) {
         blocked.add(item.ref);
         continue;
@@ -95,6 +149,7 @@ class SyncService {
           continue;
         }
         result.sent++;
+        if (item.op.startsWith('ref_')) result.refs = true;
       } on ApiError catch (e) {
         if (e.unauthorized) {
           result.unauthorized = true;
@@ -105,12 +160,34 @@ class SyncService {
           result.offline = true;
           break;
         }
+        if (e.status == 404 && (item.op == 'registry_patch' || item.op == 'registry_delete')) {
+          // ПЛ уже удалён на сайте — убрать его и здесь вместе с очередью.
+          db.transaction(() {
+            for (final o in db.outboxFor(item.ref)) {
+              db.outboxDone(o.seq);
+            }
+            db.deleteRegistry(item.ref);
+          });
+          log.info('ПЛ ${item.ref} удалён на сайте — убран из копии');
+          result.sent++;
+          continue;
+        }
         result.failed++;
         blocked.add(item.ref);
         db.transaction(() {
           db.outboxFail(item.seq, e.message, fatal: true);
-          for (final ref in item.registryRefs) {
-            db.setRegistryState(ref, pending: true, error: e.message);
+          if (item.op == 'registry_delete') {
+            // Сайт не дал удалить (заправки, нет права) — ПЛ снова виден, с причиной.
+            final local = db.registryByUuid(item.ref);
+            if (local != null) {
+              db.putLocalRegistry(item.ref, {...local.data}..remove('_deleted'), pending: true, error: 'Не удалён: ${e.message}');
+            }
+          } else if (item.op.startsWith('ref_')) {
+            // Справочник: ошибка видна в «Очереди».
+          } else {
+            for (final ref in item.registryRefs) {
+              db.setRegistryState(ref, pending: true, error: e.message);
+            }
           }
         });
         log.error('Сайт не принял ${item.op} ${item.ref}', e.message);
@@ -119,9 +196,46 @@ class SyncService {
     return result;
   }
 
+  /// В записи ещё есть временный id (водитель, ТС или подрядчик созданы без связи и пока не на сайте).
+  static bool hasTempIds(Object? v) => switch (v) {
+        int x => x < 0,
+        List l => l.any(hasTempIds),
+        Map m => m.values.any(hasTempIds),
+        _ => false,
+      };
+
   /// false — запись пока нельзя отправить (ПЛ ещё не создан на сайте).
   Future<bool> _send(OutboxItem item) async {
+    if (hasTempIds(item.body['fields'] ?? item.body)) return false;
     switch (item.op) {
+      case 'ref_create' || 'ref_patch':
+        final kind = RefKind.values.byName('${item.body['kind']}');
+        final fields = Map<String, dynamic>.from(item.body['fields'] as Map);
+        if (item.op == 'ref_create') {
+          final r = await api.post(kind.path, fields);
+          final temp = int.parse(item.ref.split(':').last);
+          final id = r.map['id'] as int;
+          db.transaction(() {
+            db.outboxDone(item.seq);
+            db.deleteRef(kind, temp);
+            db.remapTempId(kind.name, temp, id);
+            if (db.outboxFor('${kind.name}:$id').isEmpty) {
+              db.putRef(kind, r.map);
+            } else {
+              db.putRef(kind, {...?db.ref(kind, id), ...r.map, '_pending': true});
+            }
+          });
+          log.info('${kind.name}: создано на сайте, id $id');
+        } else {
+          final id = item.body['id'] as int;
+          final r = await api.patch('${kind.path}$id/', fields);
+          db.transaction(() {
+            db.outboxDone(item.seq);
+            if (db.outboxFor(item.ref).isEmpty) db.putRef(kind, r.map);
+          });
+          log.info('${kind.name} $id: изменения отправлены на сайт');
+        }
+        return true;
       case 'registry_create':
         final r = await api.post('registries/', item.body);
         _accepted(item, r.map);
@@ -131,6 +245,25 @@ class SyncService {
         if (id == null) return false;
         final r = await api.patch('registries/$id/', item.body);
         _accepted(item, r.map);
+        return true;
+      case 'registry_delete':
+        final id = db.registryByUuid(item.ref)?.id ?? (item.body['id'] is int ? item.body['id'] as int : null);
+        if (id != null) {
+          try {
+            await api.delete('registries/$id/');
+          } on ApiError catch (e) {
+            // Нет права удалять — это не «неверный пароль»: запись остаётся с ошибкой в очереди.
+            if (e.status == 403) throw ApiError(e.message, status: 409, body: e.body);
+            rethrow;
+          }
+        }
+        db.transaction(() {
+          for (final o in db.outboxFor(item.ref)) {
+            db.outboxDone(o.seq);
+          }
+          db.deleteRegistry(item.ref);
+        });
+        log.info('ПЛ ${item.body['number'] ?? item.ref} удалён на сайте');
         return true;
       case 'registry_send_city':
         // Все ПЛ пачки должны уже быть на сайте (созданы раньше по очереди).
@@ -177,6 +310,12 @@ class SyncService {
 
   void _accepted(OutboxItem item, Map<String, dynamic> server) {
     db.transaction(() {
+      if (item.op == 'registry_create' && db.outboxItem(item.seq) == null && db.registryByUuid(item.ref) == null) {
+        // Пока ПЛ создавался на сайте, диспетчер его удалил (или отменил) — удалить и на сайте.
+        db.putLocalRegistry(item.ref, {...server, '_deleted': true}, pending: true);
+        db.addOutbox('registry_delete', item.ref, {'id': server['id'], 'number': server['numberPL']});
+        return;
+      }
       db.outboxDone(item.seq);
       final rest = db.outboxFor(item.ref);
       if (rest.isEmpty) {

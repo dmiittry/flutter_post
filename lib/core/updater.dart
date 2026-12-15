@@ -139,50 +139,77 @@ class Updater {
     );
   }
 
-  /// Скачать установщик с проверкой размера и SHA-256. Уже скачанный целый файл не качается заново.
+  /// Скачать установщик с проверкой размера и SHA-256. Уже скачанный целый файл не качается заново,
+  /// а прерванная загрузка продолжается с места остановки (файл .part и запрос Range): на медленной связи
+  /// обрыв не начинает всё сначала.
   Future<File> download(UpdateInfo u, {void Function(int got, int total)? progress}) async {
     if (u.size > _maxSize) throw UpdateError('Установщик слишком большой');
     await downloadDir.create(recursive: true);
-    final target = File('${downloadDir.path}${Platform.pathSeparator}${u.file}');
+    final target = fileFor(u);
     if (await target.exists() && await target.length() == u.size && await _sha(target) == u.sha256) return target;
 
     final part = File('${target.path}.part');
-    final http.StreamedResponse r;
-    try {
-      r = await client.send(http.Request('GET', u.url)).timeout(const Duration(seconds: 30));
-    } on Exception {
-      throw UpdateError('Нет связи с сервером обновлений');
+    var have = await part.exists() ? await part.length() : 0;
+    if (have > u.size) {
+      await part.delete();
+      have = 0;
     }
-    if (r.statusCode != 200) throw UpdateError('Не удалось скачать обновление (${r.statusCode})');
-    final out = part.openWrite();
-    final digest = _DigestSink();
-    final hasher = hash.sha256.startChunkedConversion(digest);
-    var got = 0;
-    try {
-      await for (final chunk in r.stream.timeout(const Duration(seconds: 60))) {
-        got += chunk.length;
-        if (got > u.size) throw UpdateError('Файл обновления больше заявленного');
-        hasher.add(chunk);
-        out.add(chunk);
-        progress?.call(got, u.size);
+    if (have < u.size) {
+      final req = http.Request('GET', u.url);
+      if (have > 0) req.headers['Range'] = 'bytes=$have-';
+      final http.StreamedResponse r;
+      try {
+        r = await client.send(req).timeout(const Duration(seconds: 30));
+      } on Exception {
+        throw UpdateError('Нет связи с сервером обновлений — загрузка продолжится сама');
       }
-    } on UpdateError {
-      await out.close();
-      await part.delete();
-      rethrow;
-    } on Exception {
-      await out.close();
-      await part.delete();
-      throw UpdateError('Загрузка прервалась — проверьте связь и повторите');
+      if (r.statusCode == 200) {
+        have = 0; // сервер не умеет докачку — с начала
+      } else if (r.statusCode == 416) {
+        await r.stream.drain<void>();
+      } else if (r.statusCode != 206) {
+        await r.stream.drain<void>();
+        throw UpdateError('Не удалось скачать обновление (${r.statusCode})');
+      }
+      if (r.statusCode != 416) {
+        final out = part.openWrite(mode: have == 0 ? FileMode.write : FileMode.append);
+        var got = have;
+        progress?.call(got, u.size);
+        try {
+          await for (final chunk in r.stream.timeout(const Duration(seconds: 60))) {
+            got += chunk.length;
+            if (got > u.size) throw UpdateError('Файл обновления больше заявленного');
+            out.add(chunk);
+            progress?.call(got, u.size);
+          }
+        } on UpdateError {
+          await out.close();
+          await part.delete();
+          rethrow;
+        } on Exception {
+          await out.close(); // скачанное остаётся: следующая попытка продолжит отсюда
+          throw UpdateError('Связь прервалась на ${(got * 100 / u.size).floor()}% — загрузка продолжится сама');
+        }
+        await out.close();
+      }
     }
-    await out.close();
-    hasher.close();
-    if (got != u.size || '${digest.value}' != u.sha256) {
+    if (await part.length() != u.size || await _sha(part) != u.sha256) {
       await part.delete();
-      throw UpdateError('Скачанный файл не совпадает с опубликованным — обновление не установлено');
+      throw UpdateError('Скачанный файл не совпадает с опубликованным — загрузка начнётся заново');
     }
     if (await target.exists()) await target.delete();
     return part.rename(target.path);
+  }
+
+  /// Куда кладётся установщик этой версии.
+  File fileFor(UpdateInfo u) => File('${downloadDir.path}${Platform.pathSeparator}${u.file}');
+
+  /// Сколько уже скачано (для полосы загрузки после перезапуска программы).
+  Future<int> downloaded(UpdateInfo u) async {
+    final target = fileFor(u);
+    if (await target.exists()) return await target.length();
+    final part = File('${target.path}.part');
+    return await part.exists() ? await part.length() : 0;
   }
 
   /// Запустить тихую установку. Программу после этого нужно закрыть: установщик заменит файлы
@@ -196,22 +223,19 @@ class Updater {
     );
   }
 
-  /// Удалить старые скачанные установщики.
-  Future<void> cleanup() async {
+  /// Удалить скачанные установщики уже установленных (или более старых) версий. Недокачанная новая
+  /// версия остаётся — загрузка продолжится с того же места.
+  Future<void> cleanup(String current) async {
     try {
-      if (await downloadDir.exists()) await downloadDir.delete(recursive: true);
+      if (!await downloadDir.exists()) return;
+      await for (final f in downloadDir.list()) {
+        final m = RegExp(r'(\d+\.\d+\.\d+)').firstMatch(f.path.split(Platform.pathSeparator).last);
+        if (m == null || compareVersions(m.group(1)!, current) <= 0) await f.delete(recursive: true);
+      }
     } catch (_) {
       // файл ещё занят установщиком — удалим при следующем запуске
     }
   }
 
   static Future<String> _sha(File f) async => '${await hash.sha256.bind(f.openRead()).first}';
-}
-
-class _DigestSink implements Sink<hash.Digest> {
-  hash.Digest? value;
-  @override
-  void add(hash.Digest data) => value = data;
-  @override
-  void close() {}
 }

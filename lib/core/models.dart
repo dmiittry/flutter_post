@@ -124,6 +124,9 @@ class RegistryEntry {
   final bool pending;
   final String? error;
 
+  /// Удалён диспетчером, удаление ещё не дошло до сайта — в списках не показывается.
+  bool get deleted => data['_deleted'] == true;
+
   int? get id => _id(data['id']);
   String get numberPL => _s(data['numberPL']).trim();
   DateTime? get issuedAt => parseTime(data['dataPOPL']);

@@ -24,7 +24,9 @@ class _RegistryPageState extends State<RegistryPage> {
   final query = TextEditingController();
   final hScroll = ScrollController();
   _Filter filter = _Filter.all;
-  bool onlyRoute = false;
+
+  /// Маршруты (как в колонке «Маршрут»), по которым показывать ПЛ. Пусто — все.
+  final routesPicked = <String>{};
 
   /// Фильтр по сезону: null — все сезоны.
   int? season;
@@ -61,11 +63,10 @@ class _RegistryPageState extends State<RegistryPage> {
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
     final q = norm(query.text);
-    final route = app.currentRoute;
     final rows = <RegistryEntry>[];
     var total = 0;
     for (final e in app.registry) {
-      if (onlyRoute && !route.matches(e)) continue;
+      if (routesPicked.isNotEmpty && !routesPicked.contains(e.marsh)) continue;
       if (season != null && e.seasonId != season) continue;
       switch (filter) {
         case _Filter.open when e.returned:
@@ -138,10 +139,25 @@ class _RegistryPageState extends State<RegistryPage> {
                             onChanged: (v) => setState(() => season = v),
                           ),
                         ),
-                        FilterChip(
-                          label: Text('Только «${route.name}»'),
-                          selected: onlyRoute,
-                          onSelected: (v) => setState(() => onlyRoute = v),
+                        InputChip(
+                          key: const ValueKey('route-filter'),
+                          avatar: const Icon(Icons.alt_route, size: 18),
+                          label: Text(routesPicked.isEmpty
+                              ? 'Маршруты: все'
+                              : routesPicked.length <= 3
+                                  ? 'Маршруты: ${(routesPicked.toList()..sort()).join(', ')}'
+                                  : 'Маршрутов: ${routesPicked.length}'),
+                          selected: routesPicked.isNotEmpty,
+                          onPressed: () async {
+                            final v = await showRouteFilterDialog(context, app, routesPicked, season: season);
+                            if (v != null && mounted) {
+                              setState(() => routesPicked
+                                ..clear()
+                                ..addAll(v));
+                            }
+                          },
+                          onDeleted: routesPicked.isEmpty ? null : () => setState(routesPicked.clear),
+                          deleteButtonTooltipMessage: 'Все маршруты',
                         ),
                         Text(
                           total > rows.length ? 'Показано ${rows.length} из $total' : '$total ${plural(total, 'ПЛ', 'ПЛ', 'ПЛ')}',
@@ -909,6 +925,25 @@ class _RegistryCard extends StatelessWidget {
       ),
       actions: [
         TextButton.icon(
+          style: TextButton.styleFrom(foregroundColor: C.bad),
+          icon: const Icon(Icons.delete_outline),
+          label: const Text('Удалить ПЛ'),
+          onPressed: () async {
+            final ok = await confirm(
+              context,
+              'Удалить ПЛ ${e.numberPL}?',
+              'ПЛ будет удалён здесь и на сайте${app.online ? '' : ' (без связи — как только она появится)'}. '
+                  'Вернуть его можно будет только вводом заново. ПЛ, по которому уже заправлялись в ГСМ, сайт удалить не даст.',
+              ok: 'Удалить',
+              danger: true,
+            );
+            if (!ok || !context.mounted) return;
+            app.deleteRegistry(e);
+            Navigator.pop(context);
+            toast(context, 'ПЛ ${e.numberPL} удалён');
+          },
+        ),
+        TextButton.icon(
           icon: const Icon(Icons.print_outlined),
           label: const Text('Бланк ПЛ'),
           onPressed: () async {
@@ -921,6 +956,116 @@ class _RegistryCard extends StatelessWidget {
           },
         ),
         FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть')),
+      ],
+    );
+  }
+}
+
+/// Выбор маршрутов для фильтра реестра: поиск по коду и названию, несколько галочек сразу.
+/// Возвращает выбранные коды (пусто — все маршруты) или null, если окно закрыли.
+Future<Set<String>?> showRouteFilterDialog(BuildContext context, AppController app, Set<String> current, {int? season}) {
+  // Маршруты из реестра (с числом ПЛ) и из «Настроек» — даже если по ним ещё нет ПЛ.
+  final counts = <String, int>{};
+  for (final e in app.registry) {
+    if (e.marsh.isEmpty || (season != null && e.seasonId != season)) continue;
+    counts[e.marsh] = (counts[e.marsh] ?? 0) + 1;
+  }
+  final names = <String, String>{};
+  for (final r in app.routes) {
+    if (r.marsh.trim().isEmpty) continue;
+    counts.putIfAbsent(r.marsh.trim(), () => 0);
+    names[r.marsh.trim()] = r.name;
+  }
+  return showDialog<Set<String>>(
+    context: context,
+    builder: (_) => _RouteFilterDialog(counts: counts, names: names, current: current, mine: app.currentRoute.marsh.trim()),
+  );
+}
+
+class _RouteFilterDialog extends StatefulWidget {
+  const _RouteFilterDialog({required this.counts, required this.names, required this.current, required this.mine});
+  final Map<String, int> counts;
+  final Map<String, String> names;
+  final Set<String> current;
+  final String mine;
+
+  @override
+  State<_RouteFilterDialog> createState() => _RouteFilterDialogState();
+}
+
+class _RouteFilterDialogState extends State<_RouteFilterDialog> {
+  final search = TextEditingController();
+  late final picked = {...widget.current};
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  String _title(String code) {
+    final n = widget.names[code];
+    return n == null || n == code ? code : '$code — $n';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = norm(search.text);
+    final all = widget.counts.keys.toList()
+      ..sort((a, b) {
+        final c = widget.counts[b]!.compareTo(widget.counts[a]!);
+        return c != 0 ? c : a.compareTo(b);
+      });
+    final shown = [for (final m in all) if (q.isEmpty || norm(_title(m)).contains(q)) m];
+    return AlertDialog(
+      title: const Text('Маршруты'),
+      content: SizedBox(
+        width: 460,
+        height: 460,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          TextField(
+            key: const ValueKey('route-search'),
+            controller: search,
+            autofocus: true,
+            decoration: const InputDecoration(hintText: 'Поиск маршрута: код или название', prefixIcon: Icon(Icons.search)),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            if (widget.mine.isNotEmpty)
+              ActionChip(
+                label: Text('Только текущий «${_title(widget.mine)}»'),
+                onPressed: () => Navigator.pop(context, {widget.mine}),
+              ),
+            TextButton(
+              onPressed: shown.isEmpty ? null : () => setState(() => picked.addAll(shown)),
+              child: Text(q.isEmpty ? 'Отметить все' : 'Отметить найденные'),
+            ),
+            TextButton(onPressed: picked.isEmpty ? null : () => setState(picked.clear), child: const Text('Снять все')),
+          ]),
+          const Divider(),
+          Expanded(
+            child: shown.isEmpty
+                ? const EmptyNote('Маршрут не найден')
+                : ListView(children: [
+                    for (final m in shown)
+                      CheckboxListTile(
+                        dense: true,
+                        value: picked.contains(m),
+                        title: Text(_title(m)),
+                        secondary: Text('${widget.counts[m]} ПЛ', style: const TextStyle(color: C.muted)),
+                        controlAffinity: ListTileControlAffinity.leading,
+                        onChanged: (v) => setState(() => v == true ? picked.add(m) : picked.remove(m)),
+                      ),
+                  ]),
+          ),
+          Text(picked.isEmpty ? 'Не отмечено ни одного — показываются все маршруты.' : 'Отмечено: ${picked.length}',
+              style: const TextStyle(color: C.muted, fontSize: 12.5)),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
+        FilledButton(onPressed: () => Navigator.pop(context, picked), child: const Text('Показать')),
       ],
     );
   }

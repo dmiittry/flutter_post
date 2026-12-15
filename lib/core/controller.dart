@@ -110,7 +110,7 @@ class AppController extends ChangeNotifier {
     final c = AppController._(db, log, api, support, client);
     c._load();
     log.info('Запуск $appVersion, ${Platform.operatingSystem}');
-    unawaited(c.updater.cleanup());
+    unawaited(c.updater.cleanup(appVersion));
     return c;
   }
 
@@ -227,7 +227,7 @@ class AppController extends ChangeNotifier {
     if (changed) db.setJson('routes', [for (final x in routes) x.toJson()]);
   }
 
-  void _reloadRegistry() => registry = db.registry();
+  void _reloadRegistry() => registry = [for (final e in db.registry()) if (!e.deleted) e];
 
   // ------------------------------------------------------------ подписи для экрана
 
@@ -355,6 +355,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _timer?.cancel();
+    _updateRetry?.cancel();
     super.dispose();
   }
 
@@ -368,6 +369,14 @@ class AppController extends ChangeNotifier {
         return;
       }
       await _pushAndPull();
+      final idsAt = DateTime.tryParse(db.getString('reg_ids_at') ?? '');
+      if (idsAt == null || DateTime.now().difference(idsAt) > const Duration(minutes: 2)) {
+        final r = await sync.reconcileIds();
+        if (r.dropped > 0 || r.added > 0) {
+          _reloadRegistry();
+          notifyListeners();
+        }
+      }
       if (_nextRefs != null && DateTime.now().isAfter(_nextRefs!)) {
         _nextRefs = DateTime.now().add(const Duration(minutes: 10));
         await sync.pullRefs();
@@ -396,6 +405,7 @@ class AppController extends ChangeNotifier {
       final pushed = await sync.push();
       if (pushed.unauthorized) throw ApiError('Неверный логин или пароль.', status: 401);
       if (pushed.failed > 0) notices.value = 'Сайт не принял ${pushed.failed} ${plural(pushed.failed, 'запись', 'записи', 'записей')} — откройте «Очередь».';
+      if (pushed.refs) _reloadRefs();
       final fresh = await sync.pullRegistry();
       _reloadRegistry();
       online = !pushed.offline;
@@ -441,6 +451,7 @@ class AppController extends ChangeNotifier {
       loadingText = fullRegistry ? 'Загрузка реестра ПЛ…' : 'Обновление реестра…';
       notifyListeners();
       await sync.pullRegistry(full: fullRegistry);
+      if (!fullRegistry) await sync.reconcileIds();
       _reloadRegistry();
       online = true;
       syncError = null;
@@ -849,6 +860,31 @@ class AppController extends ChangeNotifier {
     unawaited(syncNow());
   }
 
+  /// Удалить ПЛ: сразу из копии на ПК, на сайте — из очереди (без связи — когда появится).
+  /// ПЛ, ещё не отправленный на сайт, просто убирается вместе со своей очередью.
+  void deleteRegistry(RegistryEntry e) {
+    db.transaction(() {
+      final current = db.registryByUuid(e.uuid) ?? e;
+      final queued = db.outboxFor(e.uuid);
+      if (current.id == null && queued.any((o) => o.op == 'registry_create')) {
+        for (final o in queued) {
+          db.outboxDone(o.seq);
+        }
+        db.deleteRegistry(e.uuid);
+        return;
+      }
+      for (final o in queued) {
+        if (o.op == 'registry_patch' || o.op == 'registry_delete') db.outboxDone(o.seq);
+      }
+      db.putLocalRegistry(e.uuid, {...current.data, '_deleted': true}, pending: true);
+      db.addOutbox('registry_delete', e.uuid, {'id': current.id, 'number': current.numberPL});
+    });
+    log.info('ПЛ ${e.numberPL} удалён');
+    _reloadRegistry();
+    notifyListeners();
+    unawaited(syncNow());
+  }
+
   /// Отправить сданные ПЛ в город пачкой (или снять отметку — cancel): сразу в базе ПК,
   /// на сайт — одним запросом из очереди. У каждого ПЛ в «Отправке» дописывается строка истории.
   /// Возвращает, сколько ПЛ отмечено (не сданные и уже отправленные пропускаются).
@@ -895,10 +931,14 @@ class AppController extends ChangeNotifier {
   void retryOutbox(OutboxItem item) {
     db.transaction(() {
       db.outboxRetry(item.seq);
+      if (item.op.startsWith('ref_')) return;
       for (final ref in item.registryRefs) {
         db.setRegistryState(ref, pending: true);
       }
+      final local = item.op == 'registry_delete' ? db.registryByUuid(item.ref) : null;
+      if (local != null) db.putLocalRegistry(item.ref, {...local.data, '_deleted': true}, pending: true);
     });
+    _reloadRegistry();
     notifyListeners();
     unawaited(syncNow());
   }
@@ -912,6 +952,26 @@ class AppController extends ChangeNotifier {
           db.outboxDone(rest.seq);
         }
         db.deleteRegistry(item.ref);
+      } else if (item.op == 'registry_delete') {
+        // Удаление отменено — ПЛ снова в реестре.
+        final local = db.registryByUuid(item.ref);
+        if (local != null) {
+          db.putLocalRegistry(item.ref, {...local.data}..remove('_deleted'),
+              pending: db.outboxFor(item.ref).isNotEmpty);
+        }
+      } else if (item.op == 'ref_create' || item.op == 'ref_patch') {
+        final kind = RefKind.values.byName('${item.body['kind']}');
+        final id = int.parse(item.ref.split(':').last);
+        for (final rest in db.outboxFor(item.ref)) {
+          db.outboxDone(rest.seq);
+        }
+        if (item.op == 'ref_create') {
+          db.deleteRef(kind, id);
+        } else {
+          final j = db.ref(kind, id);
+          if (j != null) db.putRef(kind, {...j}..remove('_pending'));
+          _nextRefs = DateTime.now(); // вернуть данные сайта при следующем обновлении
+        }
       } else if (item.op == 'registry_send_city') {
         // Отправка пачкой отменена — отметки вернутся с сайта при сверке.
         for (final ref in item.registryRefs) {
@@ -925,36 +985,60 @@ class AppController extends ChangeNotifier {
         db.setString('reg_full_at', null);
       }
     });
+    _reloadRefs();
     _reloadRegistry();
     notifyListeners();
   }
 
-  // ------------------------------------------------------------ водители, ТС, подрядчики (только со связью)
+  // ------------------------------------------------------------ водители, ТС, подрядчики
 
-  Future<Driver> saveDriver(int? id, Map<String, dynamic> fields) async {
-    final r = id == null ? await api.post('drivers/', fields) : await api.patch('drivers/$id/', fields);
-    db.putRef(RefKind.drivers, r.map);
+  Future<Driver> saveDriver(int? id, Map<String, dynamic> fields) async => Driver(await _saveRef(RefKind.drivers, id, fields));
+  Future<Car> saveCar(int? id, Map<String, dynamic> fields) async => Car(await _saveRef(RefKind.cars, id, fields));
+  Future<Contractor> saveContractor(int? id, Map<String, dynamic> fields) async =>
+      Contractor(await _saveRef(RefKind.contractors, id, fields));
+
+  /// Сохранить водителя, ТС или подрядчика. Есть связь — сразу на сайте (сайт проверит данные и ответит
+  /// ошибкой здесь же). Нет связи — запись меняется на ПК и встаёт в очередь; новая получает временный
+  /// номер, который заменится настоящим, когда сайт её создаст.
+  Future<Map<String, dynamic>> _saveRef(RefKind kind, int? id, Map<String, dynamic> fields) async {
+    final key = id == null ? null : '${kind.name}:$id';
+    final waiting = key != null && db.outboxFor(key).isNotEmpty;
+    if (!waiting && !SyncService.hasTempIds(fields) && (id == null || id > 0)) {
+      try {
+        final r = id == null ? await api.post(kind.path, fields) : await api.patch('${kind.path}$id/', fields);
+        db.putRef(kind, r.map);
+        _reloadRefs();
+        notifyListeners();
+        log.info('${kind.name} ${id == null ? 'добавлен' : 'изменён'} на сайте: ${r.map['id']}');
+        return r.map;
+      } on ApiError catch (e) {
+        if (!e.offline) rethrow;
+        online = false;
+        syncError = 'Нет связи с сайтом — работа продолжается, записи ждут в очереди';
+      }
+    }
+    final saved = db.transaction(() {
+      if (id == null) {
+        final temp = db.nextTempId();
+        final local = {...fields, 'id': temp, '_pending': true};
+        db.putRef(kind, local);
+        db.addOutbox('ref_create', '${kind.name}:$temp', {'kind': kind.name, 'fields': fields});
+        return local;
+      }
+      final local = {...?db.ref(kind, id), ...fields, 'id': id, '_pending': true};
+      db.putRef(kind, local);
+      final last = db.outboxFor(key!).lastOrNull;
+      if (last != null && last.status != 'error' && (last.op == 'ref_create' || last.op == 'ref_patch')) {
+        db.outboxUpdate(last.seq, {...last.body, 'fields': {...(last.body['fields'] as Map), ...fields}});
+      } else {
+        db.addOutbox('ref_patch', key, {'kind': kind.name, 'id': id, 'fields': fields});
+      }
+      return local;
+    });
+    log.info('${kind.name} ${id == null ? 'добавлен' : 'изменён'} без связи — ждёт отправки');
     _reloadRefs();
     notifyListeners();
-    log.info('Водитель ${id == null ? 'добавлен' : 'изменён'}: ${r.map['id']}');
-    return Driver(r.map);
-  }
-
-  Future<Car> saveCar(int? id, Map<String, dynamic> fields) async {
-    final r = id == null ? await api.post('cars/', fields) : await api.patch('cars/$id/', fields);
-    db.putRef(RefKind.cars, r.map);
-    _reloadRefs();
-    notifyListeners();
-    return Car(r.map);
-  }
-
-  Future<Contractor> saveContractor(int? id, Map<String, dynamic> fields) async {
-    final r = id == null ? await api.post('podryads/', fields) : await api.patch('podryads/$id/', fields);
-    db.putRef(RefKind.contractors, r.map);
-    _reloadRefs();
-    notifyListeners();
-    log.info('Подрядчик ${id == null ? 'добавлен' : 'изменён'}: ${r.map['id']}');
-    return Contractor(r.map);
+    return saved;
   }
 
   // ------------------------------------------------------------ отчёт
@@ -1005,6 +1089,7 @@ class AppController extends ChangeNotifier {
       }
       update = found;
       updateError = null;
+      if (found != null) unawaited(downloadUpdate());
     } on UpdateError catch (e) {
       updateError = e.message;
       retry = const Duration(minutes: 30);
@@ -1020,22 +1105,77 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Скачать, проверить, отправить очередь и запустить тихую установку; программа закрывается.
-  Future<void> installUpdate() async {
+  /// Установщик новой версии скачан и проверен — можно ставить.
+  File? updateFile;
+  bool updateDownloading = false;
+  int updateGot = 0;
+  Timer? _updateRetry;
+  int _updateFails = 0;
+
+  bool get updateReady => updateFile != null;
+
+  /// Скачать обновление в фоне: работать можно как обычно. Обрыв связи — пауза и продолжение с того же
+  /// места (повторы через 15 с, 30 с … до 5 минут), пока программа открыта.
+  Future<void> downloadUpdate() async {
     final u = update;
-    if (u == null || updateInstalling) return;
-    updateInstalling = true;
+    if (u == null || updateDownloading || updateInstalling) return;
+    if (updateFile != null && updateFile!.path == updater.fileFor(u).path) return;
+    _updateRetry?.cancel();
+    updateDownloading = true;
     updateError = null;
-    updateProgress = 0;
+    updateGot = await updater.downloaded(u);
+    updateProgress = u.size == 0 ? 0 : updateGot / u.size;
     notifyListeners();
     try {
       final file = await updater.download(u, progress: (got, total) {
         final p = total == 0 ? 0.0 : got / total;
-        if (p - (updateProgress ?? 0) >= 0.01 || got == total) {
+        updateGot = got;
+        if (p - (updateProgress ?? 0) >= 0.005 || got == total) {
           updateProgress = p;
           notifyListeners();
         }
       });
+      if (update?.version == u.version) {
+        updateFile = file;
+        updateProgress = 1;
+        _updateFails = 0;
+        log.info('Обновление ${u.version} скачано');
+      }
+    } on UpdateError catch (e) {
+      updateError = e.message;
+      _scheduleUpdateRetry();
+    } catch (e) {
+      log.error('Загрузка обновления', e);
+      updateError = 'Загрузка обновления прервалась — продолжится сама';
+      _scheduleUpdateRetry();
+    } finally {
+      updateDownloading = false;
+      notifyListeners();
+    }
+  }
+
+  void _scheduleUpdateRetry() {
+    _updateFails++;
+    final seconds = [15, 30, 60, 120, 300][_updateFails.clamp(1, 5) - 1];
+    _updateRetry?.cancel();
+    _updateRetry = Timer(Duration(seconds: seconds), () => unawaited(downloadUpdate()));
+  }
+
+  /// Поставить скачанное обновление: отправить очередь, запустить тихую установку и закрыть программу —
+  /// через минуту она откроется новой версией. Ещё не скачано — начать (или продолжить) загрузку.
+  Future<void> installUpdate() async {
+    final u = update;
+    if (u == null || updateInstalling) return;
+    final file = updateFile;
+    if (file == null) {
+      _updateFails = 0;
+      await downloadUpdate();
+      return;
+    }
+    updateInstalling = true;
+    updateError = null;
+    notifyListeners();
+    try {
       try {
         await sync.push();
       } catch (_) {
@@ -1053,7 +1193,6 @@ class AppController extends ChangeNotifier {
       updateError = 'Не удалось установить обновление';
     }
     updateInstalling = false;
-    updateProgress = null;
     notifyListeners();
   }
 }
