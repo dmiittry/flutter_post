@@ -133,7 +133,18 @@ class _HomeShellState extends State<HomeShell> {
               const LinearProgressIndicator(minHeight: 2)
             else
               const SizedBox(height: 2),
-            Expanded(child: IndexedStack(index: index, children: [for (final t in tabs) t.page])),
+            // Скрытые вкладки живут (поиск, набранное), но не перерисовываются при каждом изменении данных:
+            // перерисуются, когда их откроют. Иначе каждые 10 секунд пересчитывались все семь вкладок.
+            Expanded(
+              child: IndexedStack(index: index, children: [
+                for (var i = 0; i < tabs.length; i++)
+                  InheritedProvider<AppController>.value(
+                    value: app,
+                    updateShouldNotify: (_, _) => i == index,
+                    child: tabs[i].page,
+                  ),
+              ]),
+            ),
           ]),
         ),
       ]),
@@ -148,6 +159,10 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
+    return ValueListenableBuilder<int>(valueListenable: app.status, builder: (context, _, _) => _bar(context, app));
+  }
+
+  Widget _bar(BuildContext context, AppController app) {
     final queued = app.outboxCount;
     final errors = app.outboxErrors;
     return Padding(
@@ -170,7 +185,7 @@ class _TopBar extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         IconButton(
-          tooltip: 'Обновить справочники и реестр',
+          tooltip: 'Обновить справочники и реестр (${app.syncSeasonName})',
           onPressed: app.loading
               ? null
               : () async {

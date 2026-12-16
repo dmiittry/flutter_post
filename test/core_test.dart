@@ -387,7 +387,7 @@ void main() {
 
     test('смена диспетчера: недавние сверху, из реестра, убрать из списка, без диспетчера — поле не шлётся', () async {
       site.registry.add({'id': 60, 'numberPL': '60', 'dispatcher': 'Николаева С.С.', 'dataPOPL': '2026-12-08T08:00:00', 'updated_at': '2026-12-08T08:00:00'});
-      await app.syncNow();
+      await app.refreshAll(); // ПЛ «задним числом» — его догружает сверка по id
       expect(app.dispatcherNames, ['Николаева С.С.']);
       app.dispatcher = 'Иванова А.П.';
       app.dispatcher = 'Софронов В.Д.';
@@ -422,7 +422,7 @@ void main() {
     });
 
     test('ПЛ, выданный на другом ПК, появляется при сверке', () async {
-      site.registry.add({'id': 50, 'numberPL': 'НГОК-9', 'driver': 2, 'number': 11, 'dataPOPL': '2026-12-09T08:00:00', 'updated_at': '2026-12-09T08:00:00'});
+      site.registry.add({'id': 50, 'numberPL': 'НГОК-9', 'driver': 2, 'number': 11, 'dataPOPL': '2026-12-09T08:00:00', 'updated_at': apiDateTime(DateTime.now())});
       await app.syncNow();
       expect(app.registry.single.numberPL, 'НГОК-9');
       expect(app.carHistory(11).single.id, 50);

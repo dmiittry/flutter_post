@@ -42,7 +42,7 @@ class _ContractorCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
     final driverIds = {...c.driverIds, for (final d in app.drivers) if (d.contractorId == c.id) d.id};
-    final history = [for (final e in app.registry) if (e.contractorId == c.id) e];
+    final history = app.contractorHistory(c.id);
     final open = history.where((e) => !e.returned).length;
     final j = c.data;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

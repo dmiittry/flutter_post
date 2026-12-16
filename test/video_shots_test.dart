@@ -234,7 +234,7 @@ void main() {
     mark('rail', find.byType(NavigationRail));
     mark('online', find.textContaining('На связи'));
     mark('queue', find.text('Очередь'));
-    mark('refresh', find.byTooltip('Обновить справочники и реестр'));
+    mark('refresh', find.byIcon(Icons.refresh).first);
     mark('dispatcher', find.text('Укажите диспетчера'));
     mark('routes', find.text('Маршрут'));
     mark('recent', find.text('Последние ПЛ'));

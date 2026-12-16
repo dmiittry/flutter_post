@@ -78,23 +78,11 @@ class SettingsPage extends StatelessWidget {
           InfoRow('Пользователь', '${app.userName} (${app.me?['username'] ?? ''})'),
           InfoRow('Последний обмен', dateTime(app.syncedAt)),
           InfoRow('Копия на ПК',
-              'ПЛ: ${app.registry.length}, водителей: ${app.drivers.length}, ТС: ${app.cars.length}, подрядчиков: ${app.contractors.length}'),
-          const SizedBox(height: 10),
+              'ПЛ: ${app.registry.length} (${app.syncSeasonName}), водителей: ${app.drivers.length}, ТС: ${app.cars.length}, подрядчиков: ${app.contractors.length}'),
+          const SizedBox(height: 12),
+          const _SeasonSync(),
+          const SizedBox(height: 12),
           Wrap(spacing: 10, runSpacing: 10, children: [
-            OutlinedButton.icon(
-              icon: const Icon(Icons.sync),
-              label: const Text('Полностью перезагрузить реестр'),
-              onPressed: app.loading
-                  ? null
-                  : () async {
-                      try {
-                        await app.refreshAll(fullRegistry: true);
-                        if (context.mounted) toast(context, 'Реестр загружен заново: ${app.registry.length} ПЛ.');
-                      } catch (e) {
-                        if (context.mounted) toast(context, errorText(e), error: true);
-                      }
-                    },
-            ),
             OutlinedButton.icon(
               icon: const Icon(Icons.folder_open_outlined),
               label: const Text('Журнал программы'),
@@ -414,3 +402,64 @@ class _RouteDialogState extends State<_RouteDialog> {
 
 /// «Тополиная (Т)» — буква с сайта, из которой складывается маршрут.
 String _withLetter(Ref r) => r.shortName.isEmpty ? r.name : '${r.name} (${r.shortName})';
+
+/// «Сезон реестра»: какие ПЛ держит этот ПК. Выбрали сезон и нажали «Синхронизировать сезон» — реестр
+/// загружается заново только по нему; дальше и обмен каждые 10 секунд, и кнопка обновления в шапке берут только его.
+class _SeasonSync extends StatefulWidget {
+  const _SeasonSync();
+
+  @override
+  State<_SeasonSync> createState() => _SeasonSyncState();
+}
+
+class _SeasonSyncState extends State<_SeasonSync> {
+  /// Выбранный в списке сезон (ещё не применён). -1 — не трогали: показываем текущую настройку.
+  int? picked = -1;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    final value = picked == -1 ? app.syncSeasonId : picked;
+    final list = app.seasons.values.toList()..sort((a, b) => b.id.compareTo(a.id));
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SizedBox(
+        width: 380,
+        child: DropdownButtonFormField<int?>(
+          key: ValueKey('sync-season-${app.syncSeasonId}-${list.length}'),
+          initialValue: list.any((s) => s.id == value) ? value : null,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Сезон реестра на этом ПК',
+            helperText: 'На ПК хранятся и обновляются ПЛ только этого сезона: меньше данных, быстрее обмен',
+            helperMaxLines: 2,
+          ),
+          items: [
+            const DropdownMenuItem<int?>(value: null, child: Text('Все сезоны')),
+            for (final s in list) DropdownMenuItem<int?>(value: s.id, child: Text('${s.name}${s.active ? '' : ' (закрыт)'}')),
+          ],
+          onChanged: (v) => setState(() => picked = v),
+        ),
+      ),
+      const SizedBox(width: 12),
+      Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: FilledButton.icon(
+          key: const ValueKey('sync-season'),
+          icon: const Icon(Icons.sync),
+          label: const Text('Синхронизировать сезон'),
+          onPressed: app.loading
+              ? null
+              : () async {
+                  try {
+                    await app.setSyncSeason(value);
+                    if (mounted) setState(() => picked = -1);
+                    if (context.mounted) toast(context, 'Реестр загружен: ${app.registry.length} ПЛ (${app.syncSeasonName}).');
+                  } catch (e) {
+                    if (context.mounted) toast(context, errorText(e), error: true);
+                  }
+                },
+        ),
+      ),
+    ]);
+  }
+}

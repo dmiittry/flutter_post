@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'api.dart';
 import 'db.dart';
 import 'format.dart';
@@ -28,19 +32,29 @@ class SyncService {
   final PostApi api;
   final AppLog log;
 
+  /// Сезон, который держит копия реестра (выбирается в «Настройках»). null — все сезоны.
+  int? season;
+
   /// Запас по времени для изменений: дубли не страшны, пропуски недопустимы.
   static const overlap = Duration(seconds: 60);
 
   bool get registryLoaded => db.getString('reg_cursor') != null;
 
   /// Справочники: водители, ТС, подрядчики, марки, пункты, грузы, организации, заказчики, сезоны.
-  Future<void> pullRefs({void Function(String what)? progress}) async {
+  /// Возвращает true, если на сайте что-то поменялось (иначе база и экран не трогаются).
+  Future<bool> pullRefs({void Function(String what)? progress}) async {
     final loaded = <RefKind, List<Map<String, dynamic>>>{};
     for (final kind in RefKind.values) {
       progress?.call(kind.name);
       loaded[kind] = await api.getAll(kind.path, {'ordering': 'id'});
     }
+    final hash = '${sha1.convert(utf8.encode(jsonEncode([for (final e in loaded.entries) [e.key.name, e.value]])))}';
+    if (hash == db.getString('refs_hash') && db.countRefs(RefKind.drivers) > 0) {
+      db.setString('refs_at', DateTime.now().toIso8601String());
+      return false;
+    }
     db.transaction(() {
+      db.setString('refs_hash', hash);
       for (final e in loaded.entries) {
         // Свои правки без связи ещё в очереди — остаются поверх данных сайта.
         final mine = db.pendingRefs(e.key);
@@ -52,6 +66,7 @@ class SyncService {
       db.setString('refs_at', DateTime.now().toIso8601String());
     });
     log.info('Справочники обновлены: ${loaded.entries.map((e) => '${e.key.name} ${e.value.length}').join(', ')}');
+    return true;
   }
 
   /// Обновить копию реестра. Возвращает ПЛ, которых раньше не было (для уведомления диспетчера).
@@ -61,6 +76,7 @@ class SyncService {
     final rows = await api.getAll('registries/', {
       'ordering': isFull ? 'id' : 'updated_at',
       if (!isFull) 'updated_after': cursor,
+      if (season != null) 'season': '$season',
     });
     final fresh = <RegistryEntry>[];
     db.transaction(() {
@@ -92,11 +108,13 @@ class SyncService {
   Future<({int dropped, int added})> reconcileIds() async {
     final ApiResponse r;
     try {
-      r = await api.get('registries/ids/');
+      r = await api.get('registries/ids/', {if (season != null) 'season': '$season'});
     } on ApiError catch (e) {
       if (e.status == 404) return (dropped: 0, added: 0);
       rethrow;
     }
+    // Старый сайт не знает отбора по сезону — сверять всю копию с одним сезоном нельзя.
+    if (season != null && r.map['season'] != season) return (dropped: 0, added: 0);
     final server = <int>{};
     for (final x in (r.map['ranges'] as List? ?? const [])) {
       if (x is! List || x.length != 2 || x[0] is! int || x[1] is! int) continue;

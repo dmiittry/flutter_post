@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -70,11 +72,25 @@ class _WaybillPageState extends State<WaybillPage> {
   }
 
   /// Маршрут → данные рейса и номер (как переключение кнопки маршрута в старой программе).
+  /// Данные маршрута, с которыми заполнена форма: маршрут поправили в «Настройках» — форма обновится сразу,
+  /// без переключения маршрута туда и обратно.
+  String? routeSig;
+  String _sig(RoutePreset r) => '${jsonEncode(r.toJson())}|${app.refsRevision}';
+
   void _applyRoute(RoutePreset r) {
     routeKey = r.key;
     final today = DateTime.now();
     dateFrom.text = date(today);
-    dateTo.text = date(today.add(Duration(days: r.validityDays)));
+    _applyRouteData(r);
+    numberEdited = false;
+    _refreshNumber(r);
+  }
+
+  /// Поля из маршрута (кроме даты начала и выбранного водителя).
+  void _applyRouteData(RoutePreset r) {
+    routeSig = _sig(r);
+    final from = parseUserDate(dateFrom.text) ?? DateTime.now();
+    dateTo.text = date(from.add(Duration(days: r.validityDays)));
     marsh.text = r.marsh;
     organization.text = app.routeOrganization(r);
     customer.text = app.routeCustomer(r);
@@ -82,8 +98,6 @@ class _WaybillPageState extends State<WaybillPage> {
     unloading.text = app.routeUnloading(r);
     cargo.text = app.routeCargo(r);
     distance.text = r.distance;
-    numberEdited = false;
-    _refreshNumber(r);
   }
 
   void _refreshNumber(RoutePreset r) {
@@ -204,6 +218,7 @@ class _WaybillPageState extends State<WaybillPage> {
     if (routeKey != route.key) {
       _applyRoute(route);
     } else {
+      if (routeSig != _sig(route)) _applyRouteData(route);
       _refreshNumber(route);
     }
     return CallbackShortcuts(

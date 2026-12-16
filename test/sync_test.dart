@@ -167,4 +167,41 @@ void main() {
     expect(app.outbox, isEmpty);
     expect(site.registry, isEmpty);
   });
+
+  test('сезон реестра: копия только выбранного сезона, обмен и сверка — тоже по нему', () async {
+    site.registry.addAll([
+      {...siteRow(1, 'А-1'), 'season': 1},
+      {...siteRow(2, 'А-2'), 'season': 2},
+      {...siteRow(3, 'А-3'), 'season': 2},
+    ]);
+    await app.refreshAll(fullRegistry: true);
+    expect(app.registry, hasLength(3));
+
+    await app.setSyncSeason(2);
+    expect(app.registry.map((e) => e.numberPL).toSet(), {'А-2', 'А-3'});
+    expect(site.requests.where((r) => r.startsWith('GET registries/')).last, contains('registries/'));
+
+    // ПЛ сезона 1 на сайте меняется — сюда не приходит; ПЛ сезона 2 удалили — уходит при сверке.
+    site.registry.add({...siteRow(4, 'А-4'), 'season': 1, 'updated_at': '2026-12-02T09:00:00'});
+    site.registry.removeWhere((r) => r['id'] == 3);
+    await app.refreshAll();
+    expect(app.registry.map((e) => e.numberPL).toSet(), {'А-2'});
+
+    // Обратно на все сезоны.
+    await app.setSyncSeason(null);
+    expect(app.registry.map((e) => e.numberPL).toSet(), {'А-1', 'А-2', 'А-4'});
+  });
+
+  test('правка расстояния, тонн и ТТН из карточки уходит на сайт', () async {
+    await app.createWaybill(draft('9'));
+    await app.syncNow();
+    final e = app.registry.single;
+    app.editRegistry(e, {'distance': '130.5', 'tonn': '41.2', 'numberTN': 'Т_12/26_77'});
+    await app.syncNow();
+    final row = site.registry.single;
+    expect(row['distance'], '130.5');
+    expect(row['tonn'], '41.2');
+    expect(row['numberTN'], 'Т_12/26_77');
+    expect(app.registry.single.distance, 130.5);
+  });
 }

@@ -163,7 +163,7 @@ class _DriverCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
-    final history = [for (final e in app.registry) if (e.driverId == d.id || e.driver2Id == d.id) e];
+    final history = app.driverHistory(d.id);
     final j = d.data;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Panel(

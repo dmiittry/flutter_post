@@ -50,7 +50,17 @@ class FakeSite {
     final path = req.url.path.replaceFirst('/api/v1/', '');
     requests.add('${req.method} $path');
     if (path == 'users/me/') return _json({'id': 3, 'username': 'dispatcher', 'first_name': 'Диспетчер'});
-    if (path == 'registries/' && req.method == 'GET') return _json({'results': registry, 'next': null});
+    if (path == 'registries/' && req.method == 'GET') {
+      final after = req.url.queryParameters['updated_after'];
+      final season = int.tryParse(req.url.queryParameters['season'] ?? '');
+      return _json({
+        'results': [
+          for (final r in registry)
+            if ((after == null || '${r['updated_at']}'.compareTo(after) >= 0) && (season == null || r['season'] == season)) r,
+        ],
+        'next': null,
+      });
+    }
     if (path == 'registries/' && req.method == 'POST') {
       final body = Map<String, dynamic>.from(jsonDecode(req.body) as Map);
       if (body['numberPL'] == 'ПЛОХОЙ') return _json({'numberPL': ['Недопустимый номер.']}, 400);
@@ -85,7 +95,8 @@ class FakeSite {
       return _json({'updated': updated, 'missing': [for (final i in ids) if (!rows.any((r) => r['id'] == i)) i], 'results': rows});
     }
     if (path == 'registries/ids/' && req.method == 'GET') {
-      final ids = [for (final r in registry) r['id'] as int]..sort();
+      final season = int.tryParse(req.url.queryParameters['season'] ?? '');
+      final ids = [for (final r in registry) if (season == null || r['season'] == season) r['id'] as int]..sort();
       final ranges = <List<int>>[];
       for (final id in ids) {
         if (ranges.isNotEmpty && ranges.last[1] == id - 1) {
@@ -94,7 +105,7 @@ class FakeSite {
           ranges.add([id, id]);
         }
       }
-      return _json({'count': ids.length, 'ranges': ranges});
+      return _json({'count': ids.length, 'ranges': ranges, 'season': season});
     }
     final m = RegExp(r'^registries/(\d+)/$').firstMatch(path);
     final found = m == null ? null : registry.where((r) => r['id'] == int.parse(m.group(1)!)).firstOrNull;

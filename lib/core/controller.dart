@@ -167,6 +167,7 @@ class AppController extends ChangeNotifier {
   bool _tickBusy = false;
 
   void _load() {
+    sync.season = syncSeasonId;
     api.credentials = Credentials.fromJson(_decodeJson(unprotectSecret(db.getString('credentials'))));
     me = db.getJson('me') as Map<String, dynamic>?;
     uiScale = double.tryParse(db.getString('ui_scale') ?? '') ?? 1.0;
@@ -184,7 +185,13 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Растёт при каждом обновлении справочников (подписи ФИО и ТС в списках).
+  int refsRevision = 0;
+
   void _reloadRefs() {
+    refsRevision++;
+    _searchKeys = Expando<String>();
+    _carKeys = Expando<String>();
     drivers = [for (final j in db.refs(RefKind.drivers)) Driver(j)];
     cars = [for (final j in db.refs(RefKind.cars)) Car(j)];
     contractors = [for (final j in db.refs(RefKind.contractors)) Contractor(j)];
@@ -227,7 +234,66 @@ class AppController extends ChangeNotifier {
     if (changed) db.setJson('routes', [for (final x in routes) x.toJson()]);
   }
 
-  void _reloadRegistry() => registry = [for (final e in db.registry()) if (!e.deleted) e];
+  @visibleForTesting
+  void reloadRegistryForTest() => _reloadRegistry(force: true);
+
+  /// Разобранные ПЛ по uuid вместе с текстом из базы: при перечитывании разбирается только изменившееся.
+  final _regCache = <String, (String, int, String?, RegistryEntry)>{};
+  int _regVersion = -1;
+
+  /// Номер версии реестра в памяти: страницы по нему понимают, что пора пересчитать списки.
+  int registryRevision = 0;
+  _RegistryIndex? _index;
+
+  /// Перечитать реестр из базы, если он там менялся. true — список в памяти обновился.
+  bool _reloadRegistry({bool force = false}) {
+    if (!force && db.registryVersion == _regVersion) return false;
+    _regVersion = db.registryVersion;
+    final seen = <String>{};
+    final list = <RegistryEntry>[];
+    for (final r in db.registryRows()) {
+      final uuid = r['uuid'] as String;
+      final raw = r['data'] as String;
+      final pending = r['pending'] as int;
+      final error = r['error'] as String?;
+      seen.add(uuid);
+      final hit = _regCache[uuid];
+      RegistryEntry e;
+      if (hit != null && hit.$1 == raw && hit.$2 == pending && hit.$3 == error) {
+        e = hit.$4;
+      } else {
+        e = RegistryEntry(uuid, Map<String, dynamic>.from(jsonDecode(raw) as Map), pending: pending == 1, error: error);
+        _regCache[uuid] = (raw, pending, error, e);
+      }
+      if (!e.deleted) list.add(e);
+    }
+    _regCache.removeWhere((k, _) => !seen.contains(k));
+    registry = list;
+    registryRevision++;
+    _index = null;
+    return true;
+  }
+
+  _RegistryIndex get _idx => _index ??= _RegistryIndex(registry);
+
+  /// Строка поиска ПЛ (номер, ТТН, ФИО, ТС, подрядчик…) — считается один раз на ПЛ.
+  var _searchKeys = Expando<String>();
+  String searchKey(RegistryEntry e) => _searchKeys[e] ??= norm([
+        e.numberPL,
+        e.numberTN,
+        e.marsh,
+        e.comment,
+        e.dispatcher,
+        driverName(e.driverId),
+        driverName(e.driver2Id),
+        contractorName(e.contractorId),
+      ].join(' '));
+  var _carKeys = Expando<String>();
+  String carKey(RegistryEntry e) => _carKeys[e] ??= normCar(carNumber(e.carId));
+
+  /// Строка состояния (связь, очередь, время обмена): меняется часто, перерисовывает только шапку.
+  final status = ValueNotifier<int>(0);
+  void _status() => status.value++;
 
   // ------------------------------------------------------------ подписи для экрана
 
@@ -371,23 +437,20 @@ class AppController extends ChangeNotifier {
       await _pushAndPull();
       final idsAt = DateTime.tryParse(db.getString('reg_ids_at') ?? '');
       if (idsAt == null || DateTime.now().difference(idsAt) > const Duration(minutes: 2)) {
-        final r = await sync.reconcileIds();
-        if (r.dropped > 0 || r.added > 0) {
-          _reloadRegistry();
-          notifyListeners();
-        }
+        await sync.reconcileIds();
+        if (_reloadRegistry()) notifyListeners();
       }
       if (_nextRefs != null && DateTime.now().isAfter(_nextRefs!)) {
         _nextRefs = DateTime.now().add(const Duration(minutes: 10));
-        await sync.pullRefs();
-        _reloadRefs();
-        notifyListeners();
+        if (await sync.pullRefs()) {
+          _reloadRefs();
+          notifyListeners();
+        }
       }
       final fullAt = DateTime.tryParse(db.getString('reg_full_at') ?? '');
       if (fullAt == null || DateTime.now().difference(fullAt) > const Duration(hours: 24)) {
         await sync.pullRegistry(full: true);
-        _reloadRegistry();
-        notifyListeners();
+        if (_reloadRegistry()) notifyListeners();
       }
     } on ApiError catch (e) {
       _apiFailed(e);
@@ -398,16 +461,23 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Отправить очередь и забрать изменения. Экран перерисовывается, только если что-то поменялось:
+  /// пустой обмен каждые 10 секунд трогает лишь строку состояния в шапке.
   Future<void> _pushAndPull() async {
     syncing = true;
-    notifyListeners();
+    _status();
+    var changed = false;
+    final wasOnline = online;
     try {
       final pushed = await sync.push();
       if (pushed.unauthorized) throw ApiError('Неверный логин или пароль.', status: 401);
       if (pushed.failed > 0) notices.value = 'Сайт не принял ${pushed.failed} ${plural(pushed.failed, 'запись', 'записи', 'записей')} — откройте «Очередь».';
-      if (pushed.refs) _reloadRefs();
+      if (pushed.refs) {
+        _reloadRefs();
+        changed = true;
+      }
       final fresh = await sync.pullRegistry();
-      _reloadRegistry();
+      if (_reloadRegistry()) changed = true;
       online = !pushed.offline;
       syncError = pushed.offline ? 'Нет связи — записи ждут в очереди' : null;
       syncedAt = DateTime.now();
@@ -419,11 +489,16 @@ class AppController extends ChangeNotifier {
       }
     } finally {
       syncing = false;
-      notifyListeners();
+      if (changed || wasOnline != online) {
+        notifyListeners();
+      } else {
+        _status();
+      }
     }
   }
 
   void _apiFailed(ApiError e) {
+    final before = (online, needLogin, loading, syncError);
     if (e.unauthorized) {
       needLogin = true;
       syncError = e.message;
@@ -433,7 +508,12 @@ class AppController extends ChangeNotifier {
     }
     syncing = false;
     loading = false;
-    notifyListeners();
+    // Без связи это повторяется каждые 10 секунд — экран перерисовывается, только если состояние сменилось.
+    if (before == (online, needLogin, loading, syncError)) {
+      _status();
+    } else {
+      notifyListeners();
+    }
   }
 
   /// Всё заново: справочники и реестр (кнопка «Обновить»).
@@ -488,6 +568,27 @@ class AppController extends ChangeNotifier {
     } on ApiError catch (e) {
       _apiFailed(e);
     }
+  }
+
+  // ------------------------------------------------------------ сезон копии реестра
+
+  /// Сезон, ПЛ которого держит и обновляет этот ПК (настройка «Сезон реестра»). null — все сезоны.
+  int? get syncSeasonId => int.tryParse(db.getString('sync_season') ?? '');
+  String get syncSeasonName => syncSeasonId == null ? 'все сезоны' : (seasons[syncSeasonId]?.name ?? 'сезон №$syncSeasonId');
+
+  /// Выбрать сезон и загрузить реестр заново: только ПЛ этого сезона (ПЛ других сезонов уходят из копии,
+  /// неотправленные остаются). Верхняя кнопка обновления и обмен каждые 10 секунд дальше берут только его.
+  Future<void> setSyncSeason(int? id) async {
+    db.transaction(() {
+      db.setString('sync_season', id?.toString());
+      db.setString('reg_cursor', null);
+      db.setString('reg_full_at', null);
+      db.setString('reg_ids_at', null);
+    });
+    sync.season = id;
+    log.info('Сезон реестра: $syncSeasonName');
+    notifyListeners();
+    await refreshAll(fullRegistry: true);
   }
 
   // ------------------------------------------------------------ маршруты
@@ -570,9 +671,7 @@ class AppController extends ChangeNotifier {
     }
 
     _savedDispatchers().forEach(add);
-    for (final e in registry) {
-      add(e.dispatcher);
-    }
+    _idx.dispatchers.forEach(add);
     return out;
   }
 
@@ -647,7 +746,8 @@ class AppController extends ChangeNotifier {
   /// (по копии реестра, включая неотправленные). Новый сезон — снова с 1.
   int nextNumber(RoutePreset r, [DateTime? at]) {
     final season = routeSeasonId(r, at);
-    return nextPlNumber([for (final e in registry) if (season == null || e.seasonId == season) e.numberPL], r.prefix);
+    return _idx.next.putIfAbsent('${r.prefix}\u0000$season',
+        () => nextPlNumber([for (final e in registry) if (season == null || e.seasonId == season) e.numberPL], r.prefix));
   }
 
   /// ПЛ с таким номером уже есть в реестре (в этом сезоне, если он указан: номера каждый сезон с 1).
@@ -655,8 +755,8 @@ class AppController extends ChangeNotifier {
   RegistryEntry? findByNumber(String number, {int? seasonId}) {
     final n = norm(number);
     if (n.isEmpty) return null;
-    for (final e in registry) {
-      if (norm(e.numberPL) == n && (seasonId == null || e.seasonId == seasonId)) return e;
+    for (final e in _idx.byNumber[n] ?? const <RegistryEntry>[]) {
+      if (seasonId == null || e.seasonId == seasonId) return e;
     }
     return null;
   }
@@ -683,16 +783,19 @@ class AppController extends ChangeNotifier {
         (() {
           final v = int.tryParse(s);
           if (v == null) return null;
-          for (final e in registry) {
-            final m = RegExp(r'(\d+)\s*$').firstMatch(e.numberPL);
-            if (m != null && int.parse(m.group(1)!) == v) return e;
-          }
-          return null;
+          return _idx.byTail[v]?.firstOrNull;
         })();
   }
 
   /// История ТС: все его ПЛ, новые сверху (правая колонка на вкладке «Путевой лист»).
-  List<RegistryEntry> carHistory(int carId) => [for (final e in registry) if (e.carId == carId) e];
+  List<RegistryEntry> carHistory(int carId) => _idx.byCar[carId] ?? const [];
+
+  /// Свежая версия ПЛ по uuid (карточка и приём держат ПЛ, пока он меняется в фоне).
+  RegistryEntry? entryByUuid(String uuid) => _idx.byUuid[uuid];
+
+  /// Все ПЛ водителя (первым или вторым) и подрядчика, новые сверху.
+  List<RegistryEntry> driverHistory(int driverId) => _idx.byDriver[driverId] ?? const [];
+  List<RegistryEntry> contractorHistory(int contractorId) => _idx.byContractor[contractorId] ?? const [];
 
   /// Создать ПЛ: запись в реестр (сразу в базу ПК и в очередь на сайт) и бланк Excel.
   /// Возвращает путь к файлу бланка.
@@ -1043,9 +1146,16 @@ class AppController extends ChangeNotifier {
 
   // ------------------------------------------------------------ отчёт
 
+  String? _reportKey;
+  List<RouteReport> _reportCache = const [];
+
   List<RouteReport> reports({required int shift, DateTime? now, List<RoutePreset>? only}) {
     final t = now ?? DateTime.now();
-    return [for (final r in only ?? routes) buildReport(r, registry, shift: shift, now: t)];
+    final key = '$registryRevision|$shift|${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute}|'
+        '${(only ?? routes).map((r) => jsonEncode(r.toJson())).join(';')}';
+    if (_reportKey == key) return _reportCache;
+    _reportKey = key;
+    return _reportCache = [for (final r in only ?? routes) buildReport(r, registry, shift: shift, now: t)];
   }
 
   // ------------------------------------------------------------ обновление программы
@@ -1195,4 +1305,34 @@ class AppController extends ChangeNotifier {
     updateInstalling = false;
     notifyListeners();
   }
+}
+
+/// Указатели по копии реестра: строятся один раз после изменения реестра, а не на каждой перерисовке.
+class _RegistryIndex {
+  _RegistryIndex(List<RegistryEntry> list) {
+    final seenDispatchers = <String>{};
+    for (final e in list) {
+      byUuid[e.uuid] = e;
+      if (e.carId != null) (byCar[e.carId!] ??= []).add(e);
+      if (e.driverId != null) (byDriver[e.driverId!] ??= []).add(e);
+      if (e.driver2Id != null && e.driver2Id != e.driverId) (byDriver[e.driver2Id!] ??= []).add(e);
+      if (e.contractorId != null) (byContractor[e.contractorId!] ??= []).add(e);
+      (byNumber[norm(e.numberPL)] ??= []).add(e);
+      final m = _tail.firstMatch(e.numberPL);
+      if (m != null) (byTail[int.parse(m.group(1)!)] ??= []).add(e);
+      if (e.dispatcher.isNotEmpty && seenDispatchers.add(norm(e.dispatcher))) dispatchers.add(e.dispatcher);
+    }
+  }
+
+  static final _tail = RegExp(r'(\d+)\s*$');
+  final byUuid = <String, RegistryEntry>{};
+  final byCar = <int, List<RegistryEntry>>{};
+  final byDriver = <int, List<RegistryEntry>>{};
+  final byContractor = <int, List<RegistryEntry>>{};
+  final byNumber = <String, List<RegistryEntry>>{};
+  final byTail = <int, List<RegistryEntry>>{};
+  final dispatchers = <String>[];
+
+  /// Следующий номер по приставке и сезону.
+  final next = <String, int>{};
 }

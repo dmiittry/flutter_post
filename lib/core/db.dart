@@ -37,6 +37,9 @@ class LocalDb {
 
   final Database db;
 
+  /// Растёт при каждом изменении реестра в базе: программа перечитывает реестр, только если он менялся.
+  int registryVersion = 0;
+
   static LocalDb open(String path) {
     final db = sqlite3.open(path);
     db.execute('PRAGMA journal_mode=WAL');
@@ -182,6 +185,7 @@ class LocalDb {
     }
     for (final r in db.select('SELECT uuid, data FROM registry WHERE data LIKE ?', ['%$temp%'])) {
       final data = Map<String, dynamic>.from(fix(jsonDecode(r['data'] as String)) as Map);
+      registryVersion++;
       db.execute('UPDATE registry SET data = ?, car_id = ? WHERE uuid = ?', [jsonEncode(data), data['number'], r['uuid']]);
     }
   }
@@ -207,6 +211,10 @@ class LocalDb {
           _entry(r)
       ];
 
+  /// Реестр как есть в базе (без разбора JSON) — программа разбирает только изменившиеся ПЛ.
+  ResultSet registryRows() =>
+      db.select('SELECT uuid, pending, error, data FROM registry ORDER BY COALESCE(issued, \'9999\') DESC, id DESC');
+
   int countRegistry() => db.select('SELECT COUNT(*) c FROM registry').first['c'] as int;
 
   RegistryEntry? registryByUuid(String uuid) {
@@ -226,6 +234,7 @@ class LocalDb {
 
   /// Записать ПЛ этого ПК (новый или изменённый, ещё не отправленный).
   void putLocalRegistry(String uuid, Map<String, dynamic> data, {bool pending = true, String? error}) {
+    registryVersion++;
     db.execute(
         'INSERT INTO registry(uuid, id, number, car_id, issued, pending, error, data) VALUES(?, ?, ?, ?, ?, ?, ?, ?) '
         'ON CONFLICT(uuid) DO UPDATE SET id = excluded.id, number = excluded.number, car_id = excluded.car_id, '
@@ -252,10 +261,14 @@ class LocalDb {
       rs = db.select('SELECT uuid, pending, data FROM registry WHERE uuid = ?', [clientUuid]);
     }
     final uuid = rs.isNotEmpty ? rs.first['uuid'] as String : (clientUuid ?? 'id:$id');
+    if (rs.isNotEmpty && (rs.first['pending'] as int) == 0 && rs.first['data'] == jsonEncode(j)) {
+      return uuid; // ничего не изменилось — не трогать базу и экран
+    }
     if (rs.isNotEmpty && (rs.first['pending'] as int) == 1) {
       final local = Map<String, dynamic>.from(jsonDecode(rs.first['data'] as String) as Map);
       if (local['id'] == null) {
         local['id'] = id;
+        registryVersion++;
         db.execute('UPDATE registry SET id = ?, data = ? WHERE uuid = ?', [id, jsonEncode(local), uuid]);
       }
       return uuid;
@@ -265,10 +278,14 @@ class LocalDb {
   }
 
   void setRegistryState(String uuid, {required bool pending, String? error}) {
+    registryVersion++;
     db.execute('UPDATE registry SET pending = ?, error = ? WHERE uuid = ?', [pending ? 1 : 0, error, uuid]);
   }
 
-  void deleteRegistry(String uuid) => db.execute('DELETE FROM registry WHERE uuid = ?', [uuid]);
+  void deleteRegistry(String uuid) {
+    registryVersion++;
+    db.execute('DELETE FROM registry WHERE uuid = ?', [uuid]);
+  }
 
   /// Убрать ПЛ, которых больше нет на сайте (после полной загрузки). Свои неотправленные остаются.
   int dropRegistryExcept(Set<int> serverIds) {

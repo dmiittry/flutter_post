@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -37,32 +39,33 @@ class _RegistryPageState extends State<RegistryPage> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     query.dispose();
     hScroll.dispose();
     super.dispose();
   }
 
-  bool _match(AppController app, RegistryEntry e, String q) {
+  /// Что ищем сейчас (поле поиска применяется с паузой 250 мс, чтобы не пересчитывать реестр на каждую букву).
+  String _q = '';
+  Timer? _debounce;
+
+  /// Отобранные строки: пересчитываются, только если сменился реестр или условия отбора.
+  String? _rowsKey;
+  List<RegistryEntry> _rows = const [];
+  int _total = 0;
+
+  bool _match(AppController app, RegistryEntry e, String q, String qc) {
     if (q.isEmpty) return true;
-    final hay = norm(
-      [
-        e.numberPL,
-        e.numberTN,
-        e.marsh,
-        e.comment,
-        e.dispatcher,
-        app.driverName(e.driverId),
-        app.driverName(e.driver2Id),
-        app.contractorName(e.contractorId),
-      ].join(' '),
-    );
-    return hay.contains(q) || normCar(app.carNumber(e.carId)).contains(normCar(q));
+    return app.searchKey(e).contains(q) || (qc.isNotEmpty && app.carKey(e).contains(qc));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final app = context.watch<AppController>();
-    final q = norm(query.text);
+  void _filterRows(AppController app) {
+    final routes = (routesPicked.toList()..sort()).join('|');
+    final key = '${app.registryRevision}|${app.refsRevision}|$filter|$season|$routes|$_q';
+    if (key == _rowsKey) return;
+    _rowsKey = key;
+    final q = _q;
+    final qc = normCar(query.text);
     final rows = <RegistryEntry>[];
     var total = 0;
     for (final e in app.registry) {
@@ -76,11 +79,21 @@ class _RegistryPageState extends State<RegistryPage> {
           continue;
         default:
       }
-      if (!_match(app, e, q)) continue;
+      if (!_match(app, e, q, qc)) continue;
       total++;
       if (rows.length < maxRows) rows.add(e);
     }
-    final picked = [for (final e in app.registry) if (selected.contains(e.uuid)) e];
+    _rows = rows;
+    _total = total;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppController>();
+    _filterRows(app);
+    final rows = _rows;
+    final total = _total;
+    final picked = [for (final u in selected) ?app.entryByUuid(u)];
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
       child: Row(
@@ -110,7 +123,12 @@ class _RegistryPageState extends State<RegistryPage> {
                               hintText: 'Поиск: № ПЛ, ТТН, ФИО, номер ТС, подрядчик',
                               prefixIcon: Icon(Icons.search),
                             ),
-                            onChanged: (_) => setState(() {}),
+                            onChanged: (v) {
+                              _debounce?.cancel();
+                              _debounce = Timer(const Duration(milliseconds: 250), () {
+                                if (mounted) setState(() => _q = norm(v));
+                              });
+                            },
                           ),
                         ),
                         SegmentedButton<_Filter>(
@@ -513,7 +531,7 @@ class AcceptancePanelState extends State<AcceptancePanel> {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
-    final e = entry == null ? null : (app.registry.where((x) => x.uuid == entry!.uuid).firstOrNull ?? entry);
+    final e = entry == null ? null : (app.entryByUuid(entry!.uuid) ?? entry);
     // Приставка ТТН по маршруту этого ПЛ: видна в поле сразу, набирается только число.
     final ttnRoute = e == null ? null : app.routeOf(e);
     final ttnLead = ttnRoute == null || ttnRoute.ttnPrefix.isEmpty || ttn.text.contains('/')
@@ -746,7 +764,7 @@ class _RegistryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
-    final e = app.registry.where((x) => x.uuid == initial.uuid).firstOrNull ?? initial;
+    final e = app.entryByUuid(initial.uuid) ?? initial;
     Future<void> edit(String field, Object? value) async {
       app.editRegistry(e, {field: value});
     }
@@ -784,6 +802,7 @@ class _RegistryCard extends StatelessWidget {
                 ].where((s) => s.isNotEmpty).join(' → '),
               ),
               InfoRow('Груз', app.cargo[e.cargoId]?.name ?? ''),
+              InfoRow('Расстояние', e.distance == null ? '' : '${num2text(e.distance)} км'),
               InfoRow('Сдан', dateTime(e.returnedAt)),
               InfoRow('Отправлен в город', dateTime(e.sentAt)),
               InfoRow('Отправка (история)', e.dispatchInfo),
@@ -863,6 +882,49 @@ class _RegistryCard extends StatelessWidget {
                     onPressed: () async {
                       final n = await showDispatcherDialog(context, title: 'Диспетчер ПЛ ${e.numberPL}', setCurrent: false);
                       if (n != null && n != e.dispatcher) await edit('dispatcher', n);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('edit-distance'),
+                    icon: const Icon(Icons.straighten, size: 18),
+                    label: const Text('Расстояние'),
+                    onPressed: () async {
+                      final v = await askValue(context, 'Расстояние, км', e.distance == null ? '' : num2text(e.distance));
+                      if (v == null) return;
+                      final d = v.isEmpty ? null : decimalForApi(v, maxDecimals: 2);
+                      if (v.isNotEmpty && d == null) {
+                        if (context.mounted) toast(context, 'Расстояние — число, например 120 или 120,5.', error: true);
+                        return;
+                      }
+                      await edit('distance', d);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('edit-tonn'),
+                    icon: const Icon(Icons.scale_outlined, size: 18),
+                    label: const Text('Тонны'),
+                    onPressed: () async {
+                      final v = await askValue(context, 'Кол-во тонн', num2text(e.tonn));
+                      if (v == null) return;
+                      final t = v.isEmpty ? null : decimalForApi(v);
+                      if (v.isNotEmpty && t == null) {
+                        if (context.mounted) toast(context, 'Тонны — число, например 40,5.', error: true);
+                        return;
+                      }
+                      await edit('tonn', t);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('edit-ttn'),
+                    icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                    label: const Text('Номер ТТН'),
+                    onPressed: () async {
+                      final prefix = app.routeOf(e).ttnPrefix;
+                      final day = e.loadingTime ?? e.issuedAt;
+                      final v = await askValue(context, 'Номер ТТН', e.numberTN,
+                          helper: prefix.isEmpty ? null : 'Число → ${ttnStart(prefix, day)}1234 (приставка маршрута и месяц)');
+                      if (v == null) return;
+                      await edit('numberTN', v.isEmpty ? null : formatTtn(v, prefix, day));
                     },
                   ),
                   OutlinedButton.icon(
@@ -1069,4 +1131,29 @@ class _RouteFilterDialogState extends State<_RouteFilterDialog> {
       ],
     );
   }
+}
+
+/// Окно с одним полем для правки значения ПЛ. null — отмена, '' — поле очистили.
+Future<String?> askValue(BuildContext context, String title, String initial, {String? helper}) {
+  final ctl = TextEditingController(text: initial);
+  return showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: SizedBox(
+        width: 360,
+        child: TextField(
+          key: const ValueKey('ask-value'),
+          controller: ctl,
+          autofocus: true,
+          decoration: InputDecoration(helperText: helper),
+          onSubmitted: (v) => Navigator.pop(c, v.trim()),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Отмена')),
+        FilledButton(onPressed: () => Navigator.pop(c, ctl.text.trim()), child: const Text('Сохранить')),
+      ],
+    ),
+  );
 }

@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:agroup_post/core/api.dart';
 import 'package:agroup_post/core/controller.dart';
 import 'package:agroup_post/core/db.dart';
+import 'package:agroup_post/core/format.dart';
 import 'package:agroup_post/core/models.dart';
 import 'package:agroup_post/core/updater.dart';
 import 'package:agroup_post/main.dart';
@@ -213,6 +214,40 @@ void main() {
     await shot('13_nastroyki');
     showRouteDialog(ctx, app.currentRoute.copy());
     await shot('14_marshrut');
+    Navigator.of(ctx).pop();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('sync-season')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('sync-season')));
+    await shot('13b_sezon');
+
+    // Маршрут поправили в «Настройках» — «Путевой лист» берёт новые данные сразу, без переключения маршрута.
+    app.saveRoute(app.currentRoute.copy()..validityDays = 3);
+    await tester.tap(find.text('Путевой лист').first);
+    await tester.pumpAndSettle();
+    final from = parseUserDate(tester.widget<TextField>(find.widgetWithText(TextField, 'Срок действия с')).controller!.text)!;
+    expect(tester.widget<TextField>(find.widgetWithText(TextField, 'по')).controller!.text, date(from.add(const Duration(days: 3))));
+    await tester.tap(find.text('Настройки').first);
+    await tester.pumpAndSettle();
+
+    // Карточка ПЛ: расстояние, тонны и ТТН правятся кнопками.
+    showRegistryCard(ctx, app.registry.firstWhere((e) => e.numberPL == 'НН-Р-120'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('edit-distance')));
+    await tester.tap(find.byKey(const ValueKey('edit-distance')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ask-value')), '135,5');
+    await tester.tap(find.text('Сохранить').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edit-ttn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ask-value')), '777');
+    await tester.tap(find.text('Сохранить').last);
+    await tester.pumpAndSettle();
+    await shot('05c_kartochka_pravka');
+    final e120 = app.registry.firstWhere((e) => e.numberPL == 'НН-Р-120');
+    expect(e120.distance, 135.5);
+    expect(e120.numberTN, endsWith('_777'));
+    expect(find.text('135,5 км'), findsOneWidget);
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
 
