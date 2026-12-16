@@ -82,7 +82,8 @@ echo
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-curl -fsSL -o "$TMP/$EXE" "$ASSET" || fail "Не скачался $ASSET"
+# Связь с GitHub бывает нестабильной: HTTP/1.1, повторы и докачка с места обрыва.
+curl -fsSL --http1.1 --retry 8 --retry-all-errors --retry-delay 5 -C - -o "$TMP/$EXE" "$ASSET" || fail "Не скачался $ASSET"
 echo "Скачан $EXE ($(( $(stat -f%z "$TMP/$EXE") / 1024 / 1024 )) МБ)"
 
 step 'Подпись'
