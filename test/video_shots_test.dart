@@ -89,7 +89,11 @@ void main() {
           {'id': e.key, 'full_name': e.value.$1, 'driver_license': e.value.$4, 'snils': e.value.$5, 'phone_1': e.value.$6,
             'cars': [e.value.$2], 'contractor': e.value.$3, 'status': 'approved'},
       ]
-      ..['cars/'] = [for (final e in cars.entries) {'id': e.key, 'number': e.value.$1, 'marka': e.value.$2, 'pod': e.value.$3}]
+      ..['cars/'] = [
+        for (final e in cars.entries)
+          {'id': e.key, 'number': e.value.$1, 'marka': e.value.$2, 'pod': e.value.$3,
+            if (const {101: '7', 105: '22', 107: '15'}[e.key] case final b?) 'board_number': b},
+      ]
       ..['podryads/'] = [
         for (final e in contractors.entries)
           {'id': e.key, 'org_name': e.value, 'inn': '14000000000${e.key}',
@@ -257,6 +261,17 @@ void main() {
     mark('dispatcher', find.text('Софронова В. Д.').first);
     await shot('home-dispatcher');
 
+    // Поиск в шапке: ТС, бортовой №, водитель, подрядчик.
+    await tester.tap(find.byKey(const ValueKey('global-search')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'н124');
+    await tester.pumpAndSettle();
+    mark('gsearch', find.byKey(const ValueKey('global-search')));
+    markIf('ghit', find.textContaining('Н124РТ14'));
+    await shot('search-global');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
     // 3. Путевой лист: маршрут и водитель.
     mark('ngok', find.text('Тополиная').first);
     mark('ykt', find.text('Якутск').first);
@@ -300,6 +315,19 @@ void main() {
     mark('trip', find.text('Данные рейса для бланка'));
     mark('distance', field('Расстояние, км'));
     await shot('wb-trip');
+    // Другой пункт разгрузки на этот ПЛ — маршрут и номер меняются, в «Настройках» всё как было.
+    await tester.tap(find.byKey(const ValueKey('wb-up-8')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Хандыга').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Как в маршруте'));
+    await tester.pumpAndSettle();
+    mark('custom', find.textContaining('не как в маршруте'));
+    mark('back', find.text('Как в маршруте'));
+    mark('number', field('Номер ПЛ'));
+    await shot('wb-places');
+    await tester.tap(find.text('Как в маршруте'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Данные рейса для бланка'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Данные рейса для бланка'));
@@ -348,6 +376,14 @@ void main() {
     await shot('reg-open');
     await tester.tap(find.text('Все'));
     await tester.pumpAndSettle();
+    mark('routesChip', find.text('Маршруты: все'));
+    mark('count', find.textContaining('ПЛ в реестре'));
+    await tester.tap(find.text('Маршруты: все'));
+    await tester.pumpAndSettle();
+    mark('dialog', find.byType(Dialog));
+    mark('show', find.text('Показать'));
+    await shot('reg-routes');
+    await closeDialog();
 
     final plNo = field('Номер путёвки');
     await tester.tap(find.text('Очистить').first);
@@ -392,6 +428,12 @@ void main() {
     mark('buttons', find.text('Сменить водителя'));
     mark('print', find.text('Бланк ПЛ'));
     await shot('reg-card');
+    await tester.ensureVisible(find.text('Удалить ПЛ'));
+    await tester.pumpAndSettle();
+    mark('card', find.byType(Dialog));
+    mark('tonnBtn', find.text('Тонны'));
+    mark('delete', find.text('Удалить ПЛ'));
+    await shot('reg-card-2');
     await closeDialog();
 
     // Отправка в город: «Сданы» → «Выделить сданные» → «Отправить в город» → комментарий.
@@ -454,13 +496,30 @@ void main() {
     await tester.pumpAndSettle();
     await shot('contractors');
     await tab('ТС');
-    await tester.tap(find.text('Н124РТ14').first);
+    await tester.tap(find.text('С бортовым №'));
+    await tester.pumpAndSettle();
+    mark('bortFilter', find.text('С бортовым №'));
+    await tester.tap(find.textContaining('Н124РТ14').first);
+    await tester.pumpAndSettle();
+    markIf('bort', find.text('Бортовой номер'));
+    await shot('cars-bort');
+    await tester.tap(find.text('С бортовым №'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Н124РТ14').first);
     await tester.pumpAndSettle();
     await shot('cars');
     showCarDialog(ctx(), app.carById[107]);
     await tester.pumpAndSettle();
     await shot('car-edit');
     await closeDialog();
+
+    // Пункты и грузы.
+    await tab('Пункты и грузы');
+    await tester.tap(find.textContaining('Прогноз').first);
+    await tester.pumpAndSettle();
+    mark('kinds', find.text('Пункты погрузки'));
+    markIf('letter', find.text('Буква'));
+    await shot('places');
 
     // 6. Отчёт за смену.
     await tab('Отчёт');
