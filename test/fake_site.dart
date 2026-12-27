@@ -15,7 +15,7 @@ class FakeSite {
     ],
     'cars/': [
       {'id': 10, 'number': 'Н144НО14', 'marka': 5, 'model': 6},
-      {'id': 11, 'number': 'А001АА14', 'marka': 5, 'model': 6},
+      {'id': 11, 'number': 'А001АА14', 'marka': 5, 'model': 6, 'board_number': '15'},
     ],
     'podryads/': [
       {'id': 100, 'org_name': 'ИП Иванов', 'inn': '140000000000', 'drivers': [1], 'cars': [10], 'status': 'APPROVED'},
@@ -31,6 +31,7 @@ class FakeSite {
     ],
     'gruzes/': [
       {'id': 9, 'name': 'Руда'},
+      {'id': 19, 'name': 'Сборный груз', 'short_name': 'С'},
     ],
   };
   final registry = <Map<String, dynamic>>[];
@@ -117,7 +118,7 @@ class FakeSite {
       return http.Response('', 204);
     }
     // Водители, ТС, подрядчики: создание и правка (как DRF: ответ — вся запись).
-    final ref = RegExp(r'^(drivers|cars|podryads)/(?:(\d+)/)?$').firstMatch(path);
+    final ref = RegExp(r'^(drivers|cars|podryads|loading-points|unloading-points|gruzes)/(?:(\d+)/)?$').firstMatch(path);
     if (ref != null && (req.method == 'POST' || req.method == 'PATCH')) {
       final list = refs['${ref.group(1)}/']!;
       final body = Map<String, dynamic>.from(jsonDecode(req.body) as Map);

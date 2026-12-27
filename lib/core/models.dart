@@ -39,6 +39,12 @@ class Car {
   String get trailer => _s(data['number_pr']).trim();
   String get vin => _s(data['vin_number']).trim();
   String get status => _s(data['status']);
+
+  /// Бортовой номер (на борту машины, например 15). Пусто — не задан.
+  String get board => _s(data['board_number']).trim();
+
+  /// «Н505НО14 (борт 15)» — для списков и подсказок.
+  String get title => board.isEmpty ? number : '$number (борт $board)';
 }
 
 /// Подрядчик (pod.Podryad).
@@ -105,7 +111,7 @@ enum RefKind {
 
   String searchOf(Map<String, dynamic> j) => switch (this) {
         RefKind.drivers => norm('${j['full_name']} ${j['driver_license']} ${j['phone_1']}'),
-        RefKind.cars => normCar('${j['number']} ${j['number_pr'] ?? ''}'),
+        RefKind.cars => normCar('${j['number']} ${j['number_pr'] ?? ''} ${j['board_number'] ?? ''}'),
         RefKind.contractors =>
           norm('${j['org_name']} ${j['full_org_name']} ${j['full_name']} ${j['inn']} ${j['phone1']}'),
         _ => norm('${j['name']} ${j['short_name'] ?? ''}'),

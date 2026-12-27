@@ -129,8 +129,53 @@ void main() {
     await shot('02_putevoy_voditel');
     expect(find.textContaining('ИП Иванов'), findsWidgets);
 
+    // Груз на один ПЛ, не как в маршруте: код и номер ПЛ — по нему.
+    await tester.ensureVisible(find.text('Данные рейса для бланка'));
+    await tester.tap(find.text('Данные рейса для бланка'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('wb-cg-9')));
+    await tester.tap(find.byKey(const ValueKey('wb-cg-9')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сборный груз (С)').last);
+    await tester.pumpAndSettle();
+    await shot('02b_drugoy_gruz');
+    expect(tester.widget<TextField>(find.widgetWithText(TextField, 'Номер ПЛ')).controller!.text, 'НН-С-1');
+    expect(find.text('Как в маршруте'), findsOneWidget);
+    await tester.tap(find.text('Как в маршруте'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.widgetWithText(TextField, 'Номер ПЛ')).controller!.text, 'НН-Р-122');
+    await tester.ensureVisible(find.text('Данные рейса для бланка'));
+    await tester.tap(find.text('Данные рейса для бланка'));
+    await tester.pumpAndSettle();
+
+    // Глобальный поиск в шапке: бортовой номер 15 → ТС А001АА14 на вкладке «ТС».
+    await tester.tap(find.byKey(const ValueKey('global-search')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '15');
+    await tester.pumpAndSettle();
+    await shot('02c_poisk');
+    await tester.tap(find.text('А001АА14 (борт 15)').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Бортовой номер'), findsOneWidget);
+    await shot('02d_ts_iz_poiska');
+
+    // «Пункты и грузы»: новый пункт погрузки.
+    await tester.tap(find.text('Пункты и грузы').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Добавить: пункт погрузки'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('place-name')), 'Прогноз');
+    await tester.enterText(find.byKey(const ValueKey('place-letter')), 'п');
+    await shot('02e_punkt');
+    await tester.tap(find.text('Сохранить').last);
+    await tester.pumpAndSettle();
+    expect(app.loadingPoints.values.where((r) => r.name == 'Прогноз').single.shortName, 'П');
+    await tester.tap(find.text('Прогноз (П)').first);
+    await shot('02f_punkty');
+
     await tester.tap(find.text('Реестр ПЛ'));
     await shot('03_reestr');
+    expect(find.byKey(const ValueKey('registry-count')), findsOneWidget);
 
     // Отправка в город: «Выделить сданные» → «Отправить в город» → комментарий → строки другого цвета.
     await tester.tap(find.text('Выделить сданные'));

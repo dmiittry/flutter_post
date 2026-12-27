@@ -3,9 +3,11 @@ import 'package:provider/provider.dart';
 
 import '../core/controller.dart';
 import '../core/format.dart';
+import '../core/models.dart';
 import 'contractors_page.dart';
 import 'dispatcher_dialog.dart';
 import 'drivers_page.dart';
+import 'places_page.dart';
 import 'queue_dialog.dart';
 import 'registry_page.dart';
 import 'report_page.dart';
@@ -40,6 +42,7 @@ class _HomeShellState extends State<HomeShell> {
     _Tab('Водители', Icons.badge_outlined, DriversPage()),
     _Tab('Подрядчики', Icons.business_outlined, ContractorsPage()),
     _Tab('ТС', Icons.local_shipping_outlined, CarsPage()),
+    _Tab('Пункты и грузы', Icons.place_outlined, PlacesPage()),
     _Tab('Отчёт', Icons.summarize_outlined, ReportPage()),
     _Tab('Настройки', Icons.settings_outlined, SettingsPage()),
   ];
@@ -49,12 +52,14 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     app.notices.addListener(_notice);
     app.openInRegistry.addListener(_openInRegistry);
+    app.openRef.addListener(_openRef);
   }
 
   @override
   void dispose() {
     app.notices.removeListener(_notice);
     app.openInRegistry.removeListener(_openInRegistry);
+    app.openRef.removeListener(_openRef);
     super.dispose();
   }
 
@@ -68,6 +73,20 @@ class _HomeShellState extends State<HomeShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) AcceptancePanel.globalKey.currentState?.open(e);
     });
+  }
+
+  /// Глобальный поиск выбрал водителя, ТС или подрядчика — открыть его вкладку (запись выберет сама вкладка).
+  void _openRef() {
+    final v = app.openRef.value;
+    if (v == null || !mounted) return;
+    final i = tabs.indexWhere((t) => switch (v.$1) {
+          RefKind.drivers => t.page is DriversPage,
+          RefKind.cars => t.page is CarsPage,
+          RefKind.contractors => t.page is ContractorsPage,
+          _ => t.page is PlacesPage,
+        });
+    if (i >= 0) setState(() => index = i);
+    WidgetsBinding.instance.addPostFrameCallback((_) => app.openRef.value = null);
   }
 
   /// Вкладка открыта — курсор сразу в главное поле (работа без мыши).
@@ -168,14 +187,26 @@ class _TopBar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
       child: Row(children: [
-        Expanded(child: Text(title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800))),
-        if (app.loading && app.loadingText != null)
-          Pill(app.loadingText!, color: C.info, bg: C.infoSoft, icon: Icons.sync)
-        else if (app.online)
-          Pill('На связи${app.syncedAt == null ? '' : ' · ${time(app.syncedAt)}'}',
-              color: C.ok, bg: C.okSoft, icon: Icons.cloud_done_outlined)
-        else
-          Pill(app.syncError ?? 'Нет связи', color: C.warn, bg: C.warnSoft, icon: Icons.cloud_off_outlined),
+        Text(title, maxLines: 1, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+        const SizedBox(width: 16),
+        const GlobalSearch(),
+        const SizedBox(width: 10),
+        // Строка связи сжимается (текст с многоточием, полный — во всплывающей подсказке), чтобы шапка
+        // помещалась и на узком окне.
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Tooltip(
+              message: app.loading ? (app.loadingText ?? '') : (app.online ? 'На связи с сайтом' : (app.syncError ?? 'Нет связи')),
+              child: app.loading && app.loadingText != null
+                  ? Pill(app.loadingText!, color: C.info, bg: C.infoSoft, icon: Icons.sync)
+                  : app.online
+                      ? Pill('На связи${app.syncedAt == null ? '' : ' · ${time(app.syncedAt)}'}',
+                          color: C.ok, bg: C.okSoft, icon: Icons.cloud_done_outlined)
+                      : Pill(app.syncError ?? 'Нет связи', color: C.warn, bg: C.warnSoft, icon: Icons.cloud_off_outlined),
+            ),
+          ),
+        ),
         const SizedBox(width: 10),
         OutlinedButton.icon(
           style: errors > 0 ? OutlinedButton.styleFrom(foregroundColor: C.bad, side: const BorderSide(color: C.bad)) : null,
@@ -212,6 +243,77 @@ class _TopBar extends StatelessWidget {
           ),
         ),
       ]),
+    );
+  }
+}
+
+/// Глобальный поиск в шапке: ТС (госномер, прицеп, бортовой №), водители (ФИО, ВУ, телефон, номер ТС),
+/// подрядчики (название, ИНН). Выбрали — открывается вкладка с этой записью.
+class GlobalSearch extends StatelessWidget {
+  const GlobalSearch({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.read<AppController>();
+    return SearchAnchor(
+      viewHintText: 'ТС, бортовой №, водитель, подрядчик',
+      viewConstraints: const BoxConstraints(minWidth: 540, maxWidth: 560, minHeight: 120, maxHeight: 560),
+      viewShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      viewSide: const BorderSide(color: C.line),
+      viewBackgroundColor: C.surface,
+      viewElevation: 0,
+      isFullScreen: false,
+      builder: (context, controller) => SizedBox(
+        width: 250,
+        child: OutlinedButton.icon(
+          key: const ValueKey('global-search'),
+          style: OutlinedButton.styleFrom(alignment: Alignment.centerLeft, foregroundColor: C.muted),
+          onPressed: controller.openView,
+          icon: const Icon(Icons.search, size: 20),
+          label: const Text('Поиск: ТС, водитель, подрядчик', overflow: TextOverflow.ellipsis),
+        ),
+      ),
+      suggestionsBuilder: (context, controller) {
+        final q = controller.text.trim();
+        if (q.length < 2) {
+          return const [ListTile(title: Text('Наберите хотя бы 2 символа', style: TextStyle(color: C.muted)))];
+        }
+        Widget head(String t) => Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Text(t, style: const TextStyle(fontWeight: FontWeight.w800, color: C.goldText)),
+            );
+        Widget tile(IconData icon, String title, String sub, RefKind kind, int id) => ListTile(
+              dense: true,
+              leading: Icon(icon),
+              title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: sub.isEmpty ? null : Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () {
+                controller.closeView(null);
+                controller.clear();
+                app.openRef.value = (kind, id);
+              },
+            );
+        final cars = app.searchCars(q, limit: 8);
+        final drivers = app.searchDrivers(q, limit: 8, includeRejected: true);
+        final contractors = app.searchContractors(q, limit: 8);
+        if (cars.isEmpty && drivers.isEmpty && contractors.isEmpty) {
+          return const [ListTile(title: Text('Ничего не найдено', style: TextStyle(color: C.muted)))];
+        }
+        return [
+          if (cars.isNotEmpty) head('ТС'),
+          for (final c in cars)
+            tile(Icons.local_shipping_outlined, c.title,
+                [app.carMarka(c.id), app.contractorOfCar(c)?.title ?? ''].where((s) => s.isNotEmpty).join(' · '), RefKind.cars, c.id),
+          if (drivers.isNotEmpty) head('Водители'),
+          for (final d in drivers)
+            tile(Icons.badge_outlined, titleCase(d.fullName),
+                [d.carIds.map(app.carNumber).join(', '), app.contractorOfDriver(d)?.title ?? ''].where((s) => s.isNotEmpty).join(' · '),
+                RefKind.drivers, d.id),
+          if (contractors.isNotEmpty) head('Подрядчики'),
+          for (final c in contractors)
+            tile(Icons.business_outlined, c.title, c.inn.isEmpty ? '' : 'ИНН ${c.inn}', RefKind.contractors, c.id),
+        ];
+      },
     );
   }
 }

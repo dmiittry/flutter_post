@@ -344,17 +344,17 @@ class _RouteDialogState extends State<_RouteDialog> {
               TextField(controller: ttnPrefix, decoration: const InputDecoration(labelText: 'Приставка ТТН', hintText: 'Т_')),
             ]),
             row([
-              RefDropdown(label: 'Пункт погрузки', text: _withLetter, items: app.loadingPoints, value: r.loadingPointId, onChanged: (v) => setState(() {
+              RefDropdown(label: 'Пункт погрузки', text: withLetter, items: app.loadingPoints, value: r.loadingPointId, onChanged: (v) => setState(() {
                     r.loadingPointId = v;
                     _syncCode();
                   })),
-              RefDropdown(label: 'Пункт разгрузки', text: _withLetter, items: app.unloadingPoints, value: r.unloadingPointId, onChanged: (v) => setState(() {
+              RefDropdown(label: 'Пункт разгрузки', text: withLetter, items: app.unloadingPoints, value: r.unloadingPointId, onChanged: (v) => setState(() {
                     r.unloadingPointId = v;
                     _syncCode();
                   })),
             ]),
             row([
-              RefDropdown(label: 'Груз', text: _withLetter, items: app.cargo, value: r.cargoId, onChanged: (v) => setState(() {
+              RefDropdown(label: 'Груз', text: withLetter, items: app.cargo, value: r.cargoId, onChanged: (v) => setState(() {
                     r.cargoId = v;
                     _syncCode();
                   })),
@@ -401,7 +401,6 @@ class _RouteDialogState extends State<_RouteDialog> {
 }
 
 /// «Тополиная (Т)» — буква с сайта, из которой складывается маршрут.
-String _withLetter(Ref r) => r.shortName.isEmpty ? r.name : '${r.name} (${r.shortName})';
 
 /// «Сезон реестра»: какие ПЛ держит этот ПК. Выбрали сезон и нажали «Синхронизировать сезон» — реестр
 /// загружается заново только по нему; дальше и обмен каждые 10 секунд, и кнопка обновления в шапке берут только его.

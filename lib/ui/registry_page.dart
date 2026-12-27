@@ -243,6 +243,26 @@ class _RegistryPageState extends State<RegistryPage> {
                             ),
                           ),
                   ),
+                  const Divider(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                    child: Align(alignment: Alignment.centerLeft, child: Wrap(spacing: 12, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                      const Icon(Icons.table_rows_outlined, size: 18, color: C.muted),
+                      Text(
+                        key: const ValueKey('registry-count'),
+                        total == app.registry.length
+                            ? 'ПЛ в реестре: $total'
+                            : 'Найдено ПЛ: $total из ${app.registry.length}',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      if (total > rows.length)
+                        Text('на экране первые ${rows.length} — уточните поиск или фильтр', style: const TextStyle(color: C.muted)),
+                      if (picked.isNotEmpty)
+                        Text('Отмечено: ${picked.length}', style: const TextStyle(color: C.sent, fontWeight: FontWeight.w700)),
+                      if (app.syncSeasonId != null)
+                        Text('Сезон на ПК: ${app.syncSeasonName}', style: const TextStyle(color: C.muted)),
+                    ])),
+                  ),
                 ],
               ),
             ),

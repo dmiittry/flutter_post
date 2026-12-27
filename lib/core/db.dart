@@ -183,6 +183,9 @@ class LocalDb {
       final fixed = fix(jsonDecode(r['data'] as String)) as Map;
       db.execute('UPDATE refs SET data = ? WHERE kind = ? AND id = ?', [jsonEncode(fixed), r['kind'], r['id']]);
     }
+    // Маршруты (кнопки «Путевого листа») хранят id пунктов и груза — тоже заменить.
+    final routes = getJson('routes');
+    if (routes != null && jsonEncode(fix(routes)) != jsonEncode(routes)) setJson('routes', fix(routes));
     for (final r in db.select('SELECT uuid, data FROM registry WHERE data LIKE ?', ['%$temp%'])) {
       final data = Map<String, dynamic>.from(fix(jsonDecode(r['data'] as String)) as Map);
       registryVersion++;

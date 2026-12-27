@@ -136,6 +136,9 @@ class AppController extends ChangeNotifier {
   double uiScale = 1.0;
   final notices = ValueNotifier<String?>(null);
 
+  /// Открыть водителя, ТС или подрядчика на их вкладке (глобальный поиск в шапке).
+  final openRef = ValueNotifier<(RefKind, int)?>(null);
+
   /// Открыть ПЛ на вкладке «Реестр ПЛ» (двойной щелчок в «Последних ПЛ»).
   final openInRegistry = ValueNotifier<RegistryEntry?>(null);
 
@@ -329,7 +332,7 @@ class AppController extends ChangeNotifier {
     final q = norm(query);
     if (q.isEmpty) return const [];
     final qc = normCar(query);
-    final byCar = {for (final c in cars) if (normCar(c.number).contains(qc)) c.id};
+    final byCar = {for (final c in cars) if (normCar(c.number).contains(qc) || (c.board.isNotEmpty && normCar(c.board) == qc)) c.id};
     final out = <Driver>[];
     for (final d in drivers) {
       if (!includeRejected && d.rejected) continue;
@@ -340,11 +343,38 @@ class AppController extends ChangeNotifier {
     return out;
   }
 
+  /// Поиск ТС по госномеру, прицепу или бортовому номеру. Бортовой совпал целиком — такие ТС первыми.
   List<Car> searchCars(String query, {int limit = 30}) {
     final q = normCar(query);
     if (q.isEmpty) return const [];
-    return [for (final c in cars) if (normCar(c.number).contains(q)) c].take(limit).toList();
+    final board = [for (final c in cars) if (c.board.isNotEmpty && normCar(c.board) == q) c];
+    final rest = [
+      for (final c in cars)
+        if (!board.contains(c) && (normCar('${c.number} ${c.trailer}').contains(q) || normCar(c.board).startsWith(q))) c,
+    ];
+    return [...board, ...rest].take(limit).toList();
   }
+
+  /// Подрядчики по названию, ИНН, директору, телефону.
+  List<Contractor> searchContractors(String query, {int limit = 30}) {
+    final q = norm(query);
+    if (q.isEmpty) return const [];
+    return [
+      for (final c in contractors)
+        if (norm('${c.title} ${c.fullOrgName} ${c.inn} ${c.director} ${c.phone}').contains(q)) c,
+    ].take(limit).toList();
+  }
+
+  /// Сохранить пункт погрузки, разгрузки или груз (без связи — в очередь, как водителей).
+  Future<Ref> saveRef(RefKind kind, int? id, Map<String, dynamic> fields) async => Ref(await _saveRef(kind, id, fields));
+
+  /// Сколько ПЛ в копии реестра с этим пунктом или грузом.
+  int registryUsing(RefKind kind, int id) => registry.where((e) => switch (kind) {
+        RefKind.loadingPoints => e.loadingPointId == id,
+        RefKind.unloadingPoints => e.unloadingPointId == id,
+        RefKind.cargo => e.cargoId == id,
+        _ => false,
+      }).length;
 
   /// Сезон по умолчанию: активный, в который попадает сегодняшняя дата.
   int? currentSeasonId([DateTime? now]) {
@@ -473,6 +503,7 @@ class AppController extends ChangeNotifier {
       if (pushed.unauthorized) throw ApiError('Неверный логин или пароль.', status: 401);
       if (pushed.failed > 0) notices.value = 'Сайт не принял ${pushed.failed} ${plural(pushed.failed, 'запись', 'записи', 'записей')} — откройте «Очередь».';
       if (pushed.refs) {
+        _loadRoutes(); // временный id пункта или груза в маршруте заменился настоящим
         _reloadRefs();
         changed = true;
       }

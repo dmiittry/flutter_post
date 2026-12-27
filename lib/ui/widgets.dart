@@ -192,6 +192,9 @@ class InfoRow extends StatelessWidget {
 }
 
 /// Выпадающий список справочника сайта (пункты, грузы, организации…).
+/// «Прогноз (П)» — название с буквой для кода маршрута.
+String withLetter(Ref r) => r.shortName.isEmpty ? r.name : '${r.name} (${r.shortName})';
+
 class RefDropdown extends StatelessWidget {
   const RefDropdown({super.key, required this.label, required this.items, required this.value, required this.onChanged, this.text});
 

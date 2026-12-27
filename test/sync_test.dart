@@ -204,4 +204,56 @@ void main() {
     expect(row['numberTN'], 'Т_12/26_77');
     expect(app.registry.single.distance, 130.5);
   });
+
+  test('бортовой номер: поиск ТС и водителя по нему, правка уходит на сайт', () async {
+    expect(app.carById[11]!.board, '15');
+    expect(app.carById[11]!.title, 'А001АА14 (борт 15)');
+    expect(app.searchCars('15').first.id, 11);
+    expect(app.searchDrivers('15').single.id, 2); // водитель этой машины
+    site.offline = true;
+    await app.saveCar(11, {'board_number': '16'});
+    expect(app.carById[11]!.board, '16');
+    site.offline = false;
+    await app.syncNow();
+    expect(site.refs['cars/']!.firstWhere((c) => c['id'] == 11)['board_number'], '16');
+  });
+
+  test('пункт погрузки без связи: временный id в маршруте заменяется настоящим', () async {
+    site.offline = true;
+    final lp = await app.saveRef(RefKind.loadingPoints, null, {'name': 'Прогноз', 'short_name': 'П'});
+    expect(lp.id, lessThan(0));
+    app.saveRoute(app.currentRoute.copy()
+      ..loadingPointId = lp.id
+      ..unloadingPointId = 8
+      ..cargoId = 19);
+    expect(app.routeCode(app.currentRoute), 'ПН-С');
+    site.offline = false;
+    await app.syncNow();
+    final real = site.refs['loading-points/']!.firstWhere((x) => x['name'] == 'Прогноз')['id'] as int;
+    expect(app.currentRoute.loadingPointId, real);
+    expect(app.loadingPoints[real]!.shortName, 'П');
+    expect(app.outbox, isEmpty);
+  });
+
+  test('ПЛ с другим грузом, чем в маршруте: код и номер по нему, маршрут не меняется', () async {
+    app.saveRoute(app.currentRoute.copy()
+      ..loadingPointId = 7
+      ..unloadingPointId = 8
+      ..cargoId = 9);
+    final route = app.currentRoute;
+    final once = route.copy()..cargoId = 19;
+    app.applyRouteCode(once);
+    expect(once.prefix, 'НН-С-');
+    final d = draft('НН-С-${app.nextNumber(once)}');
+    await app.createWaybill(WaybillDraft(
+      route: once, numberPl: d.numberPl, dateFrom: d.dateFrom, dateTo: d.dateTo, driver: d.driver, car: d.car,
+      contractor: d.contractor, dispatcher: '', marsh: '', cargo: 'Сборный груз'));
+    await app.syncNow();
+    final row = site.registry.single;
+    expect(row['numberPL'], 'НН-С-1');
+    expect(row['marsh'], 'НН-С');
+    expect(row['gruz'], 19);
+    expect(app.currentRoute.cargoId, 9);
+    expect(app.currentRoute.prefix, 'НН-Р-');
+  });
 }

@@ -16,6 +16,7 @@ class ContractorsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
     return MasterDetail<Contractor>(
+      kind: RefKind.contractors,
       items: app.contractors,
       idOf: (c) => c.id,
       searchHint: 'Название, ИНН, директор, телефон',
@@ -234,7 +235,7 @@ class _ContractorDialogState extends State<_ContractorDialog> {
                 label: const Text('ТС'),
                 onPressed: () async {
                   final c = await showSearchPicker<Car>(context,
-                      title: 'ТС', search: app.searchCars, titleOf: (c) => c.number, subtitleOf: (c) => app.carMarka(c.id));
+                      title: 'ТС', search: app.searchCars, titleOf: (c) => c.title, subtitleOf: (c) => app.carMarka(c.id));
                   if (c != null && !carIds.contains(c.id)) setState(() => carIds.add(c.id));
                 },
               ),
@@ -262,9 +263,17 @@ class CarsPage extends StatelessWidget {
     return MasterDetail<Car>(
       items: app.cars,
       idOf: (c) => c.id,
-      searchHint: 'Номер ТС или прицепа',
-      match: (c, q) => normCar('${c.number} ${c.trailer}').contains(normCar(q)) || norm(app.carMarka(c.id)).contains(norm(q)),
-      titleOf: (c) => c.number,
+      searchHint: 'Номер ТС, прицепа или бортовой №',
+      match: (c, q) =>
+          normCar('${c.number} ${c.trailer}').contains(normCar(q)) ||
+          (c.board.isNotEmpty && normCar(c.board).startsWith(normCar(q))) ||
+          norm(app.carMarka(c.id)).contains(norm(q)),
+      titleOf: (c) => c.title,
+      filters: [
+        ('С бортовым №', (c) => c.board.isNotEmpty),
+        ('Без бортового №', (c) => c.board.isEmpty),
+      ],
+      kind: RefKind.cars,
       subtitleOf: (c) => [app.carMarka(c.id), app.contractorOfCar(c)?.title ?? ''].where((s) => s.isNotEmpty).join(' · '),
       addLabel: 'Новое ТС',
       onAdd: () => showCarDialog(context, null),
@@ -283,13 +292,14 @@ class _CarCard extends StatelessWidget {
     final history = app.carHistory(c.id);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Panel(
-        title: c.number,
+        title: c.title,
         trailing: OutlinedButton.icon(
           onPressed: () => showCarDialog(context, c),
           icon: const Icon(Icons.edit_outlined, size: 18),
           label: const Text('Изменить'),
         ),
         child: Column(children: [
+          InfoRow('Бортовой номер', c.board),
           InfoRow('Марка', app.carMarka(c.id)),
           InfoRow('Вид ТС', app.models[c.modelId]?.name ?? ''),
           InfoRow('Прицеп', c.trailer),
@@ -336,6 +346,7 @@ class _CarDialogState extends State<_CarDialog> {
   late final number = TextEditingController(text: widget.c?.number ?? '');
   late final trailer = TextEditingController(text: widget.c?.trailer ?? '');
   late final vin = TextEditingController(text: widget.c?.vin ?? '');
+  late final board = TextEditingController(text: widget.c?.board ?? '');
   late int? markaId = widget.c?.markaId;
   late int? modelId = widget.c?.modelId;
   bool busy = false;
@@ -355,6 +366,7 @@ class _CarDialogState extends State<_CarDialog> {
         'number': number.text.trim().toUpperCase().replaceAll(' ', ''),
         'number_pr': trailer.text.trim().isEmpty ? null : trailer.text.trim().toUpperCase(),
         'vin_number': vin.text.trim().isEmpty ? null : vin.text.trim().toUpperCase(),
+        'board_number': board.text.trim(),
         'marka': markaId,
         'model': modelId,
       });
@@ -386,6 +398,13 @@ class _CarDialogState extends State<_CarDialog> {
             Expanded(child: TextField(controller: trailer, decoration: const InputDecoration(labelText: 'Номер прицепа'))),
             const SizedBox(width: 10),
             Expanded(child: TextField(controller: vin, decoration: const InputDecoration(labelText: 'VIN'))),
+            const SizedBox(width: 10),
+            SizedBox(
+                width: 140,
+                child: TextField(
+                    key: const ValueKey('car-board'),
+                    controller: board,
+                    decoration: const InputDecoration(labelText: 'Бортовой №'))),
           ]),
           if (error != null) ...[
             const SizedBox(height: 12),

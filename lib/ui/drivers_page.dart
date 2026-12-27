@@ -21,6 +21,8 @@ class MasterDetail<T> extends StatefulWidget {
     this.onAdd,
     this.addLabel = 'Добавить',
     this.badgeOf,
+    this.filters = const [],
+    this.kind,
   });
 
   final List<T> items;
@@ -34,6 +36,12 @@ class MasterDetail<T> extends StatefulWidget {
   final String addLabel;
   final Widget? Function(T item)? badgeOf;
 
+  /// Быстрые фильтры под поиском (например «С бортовым №»): выбирается один или ни одного.
+  final List<(String, bool Function(T item))> filters;
+
+  /// Какой справочник показан: по нему глобальный поиск в шапке открывает здесь запись.
+  final RefKind? kind;
+
   @override
   State<MasterDetail<T>> createState() => _MasterDetailState<T>();
 }
@@ -41,17 +49,40 @@ class MasterDetail<T> extends StatefulWidget {
 class _MasterDetailState<T> extends State<MasterDetail<T>> {
   final query = TextEditingController();
   int? selected;
+  int? filter;
+  late final AppController app = context.read<AppController>();
+
+  @override
+  void initState() {
+    super.initState();
+    app.openRef.addListener(_open);
+  }
 
   @override
   void dispose() {
+    app.openRef.removeListener(_open);
     query.dispose();
     super.dispose();
+  }
+
+  /// Глобальный поиск выбрал запись этого справочника — показать её.
+  void _open() {
+    final v = app.openRef.value;
+    if (v == null || v.$1 != widget.kind || !mounted) return;
+    setState(() {
+      selected = v.$2;
+      filter = null;
+      query.clear();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final q = query.text.trim();
-    final list = q.isEmpty ? widget.items : widget.items.where((x) => widget.match(x, q)).toList();
+    final f = filter == null || filter! >= widget.filters.length ? null : widget.filters[filter!].$2;
+    final list = q.isEmpty && f == null
+        ? widget.items
+        : widget.items.where((x) => (q.isEmpty || widget.match(x, q)) && (f == null || f(x))).toList();
     final shown = list.take(400).toList();
     final current = widget.items.where((x) => widget.idOf(x) == selected).firstOrNull;
     return Padding(
@@ -82,6 +113,18 @@ class _MasterDetailState<T> extends State<MasterDetail<T>> {
                   ],
                 ]),
               ),
+              if (widget.filters.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                  child: Wrap(spacing: 8, children: [
+                    for (var i = 0; i < widget.filters.length; i++)
+                      FilterChip(
+                        label: Text(widget.filters[i].$1),
+                        selected: filter == i,
+                        onSelected: (v) => setState(() => filter = v ? i : null),
+                      ),
+                  ]),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                 child: Align(
@@ -135,6 +178,7 @@ class DriversPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
     return MasterDetail<Driver>(
+      kind: RefKind.drivers,
       items: app.drivers,
       idOf: (d) => d.id,
       searchHint: 'ФИО, ВУ, телефон или номер ТС',

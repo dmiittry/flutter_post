@@ -49,6 +49,13 @@ class _WaybillPageState extends State<WaybillPage> {
   Car? car;
   Contractor? contractor;
   bool numberEdited = false;
+
+  /// Пункты и груз этого ПЛ: из маршрута, но в «Данных рейса» можно выбрать другие на один раз —
+  /// код маршрута и номер ПЛ тогда считаются по ним (маршрут в «Настройках» не меняется).
+  int? lpId, upId, cargoId;
+
+  /// Дата начала, которую поставила сама программа (не диспетчер): её можно обновить на сегодня.
+  String? autoDate;
   bool busy = false;
   String status = '';
   String? routeKey;
@@ -80,10 +87,49 @@ class _WaybillPageState extends State<WaybillPage> {
   void _applyRoute(RoutePreset r) {
     routeKey = r.key;
     final today = DateTime.now();
-    dateFrom.text = date(today);
+    dateFrom.text = autoDate = date(today);
     _applyRouteData(r);
     numberEdited = false;
-    _refreshNumber(r);
+    _refreshNumber(_eff(r));
+  }
+
+  /// Маршрут этого ПЛ: выбранный, с пунктами и грузом из «Данных рейса».
+  RoutePreset _eff(RoutePreset r) {
+    if (lpId == r.loadingPointId && upId == r.unloadingPointId && cargoId == r.cargoId) return r;
+    final e = r.copy()
+      ..loadingPointId = lpId
+      ..unloadingPointId = upId
+      ..cargoId = cargoId;
+    app.applyRouteCode(e);
+    return e;
+  }
+
+  bool _custom(RoutePreset r) => lpId != r.loadingPointId || upId != r.unloadingPointId || cargoId != r.cargoId;
+
+  /// Пункт или груз выбрали в «Данных рейса»: тексты для бланка, код маршрута и номер — по ним.
+  void _setPlaces(void Function() change) {
+    final route = app.currentRoute;
+    setState(() {
+      change();
+      loading.text = app.loadingPoints[lpId]?.name ?? '';
+      unloading.text = app.unloadingPoints[upId]?.name ?? '';
+      cargo.text = app.cargo[cargoId]?.name ?? '';
+      final e = _eff(route);
+      marsh.text = e.marsh;
+      numberEdited = false;
+      _refreshNumber(e);
+    });
+  }
+
+  /// Начали искать водителя — дата начала снова «сегодня», если её ставила программа, а день сменился
+  /// (программа открыта со вчера). Дату, введённую вручную, не трогаем.
+  void _refreshDates() {
+    final today = date(DateTime.now());
+    if (dateFrom.text == today || dateFrom.text != autoDate) return;
+    dateFrom.text = autoDate = today;
+    final r = app.currentRoute;
+    dateTo.text = date(DateTime.now().add(Duration(days: r.validityDays)));
+    _refreshNumber(_eff(r));
   }
 
   /// Поля из маршрута (кроме даты начала и выбранного водителя).
@@ -91,6 +137,9 @@ class _WaybillPageState extends State<WaybillPage> {
     routeSig = _sig(r);
     final from = parseUserDate(dateFrom.text) ?? DateTime.now();
     dateTo.text = date(from.add(Duration(days: r.validityDays)));
+    lpId = r.loadingPointId;
+    upId = r.unloadingPointId;
+    cargoId = r.cargoId;
     marsh.text = r.marsh;
     organization.text = app.routeOrganization(r);
     customer.text = app.routeCustomer(r);
@@ -163,7 +212,7 @@ class _WaybillPageState extends State<WaybillPage> {
       who = await showDispatcherDialog(context, title: 'Кто выдаёт путевой лист?') ?? '';
       if (who.isEmpty || !mounted) return;
     }
-    final route = app.currentRoute;
+    final route = _eff(app.currentRoute);
     if (car != null) {
       final open = app.carHistory(car!.id).where((e) => !e.returned).toList();
       if (open.isNotEmpty &&
@@ -219,7 +268,7 @@ class _WaybillPageState extends State<WaybillPage> {
       _applyRoute(route);
     } else {
       if (routeSig != _sig(route)) _applyRouteData(route);
-      _refreshNumber(route);
+      _refreshNumber(_eff(route));
     }
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.enter, control: true): _create},
@@ -234,7 +283,9 @@ class _WaybillPageState extends State<WaybillPage> {
     );
   }
 
-  Widget _form(AppController app, RoutePreset route) {
+  Widget _form(AppController app, RoutePreset base) {
+    final route = _eff(base);
+    final custom = _custom(base);
     final autoCode = app.routeCode(route).isNotEmpty;
     final season = app.seasons[app.routeSeasonId(route)]?.name;
     final openPl = car == null ? null : app.carHistory(car!.id).where((e) => !e.returned).firstOrNull;
@@ -245,10 +296,10 @@ class _WaybillPageState extends State<WaybillPage> {
           for (final r in app.routes)
             ChoiceChip(
               label: Text(r.name),
-              selected: r.key == route.key,
+              selected: r.key == base.key,
               selectedColor: routeColors[r.color % routeColors.length],
               labelStyle: TextStyle(
-                  color: r.key == route.key ? Colors.white : C.ink, fontWeight: FontWeight.w700),
+                  color: r.key == base.key ? Colors.white : C.ink, fontWeight: FontWeight.w700),
               onSelected: (_) => app.selectRoute(r.key),
             ),
         ]),
@@ -262,8 +313,12 @@ class _WaybillPageState extends State<WaybillPage> {
             focusNode: focus1,
             decoration: const InputDecoration(
                 labelText: 'ФИО или номер машины', prefixIcon: Icon(Icons.search), helperText: 'Enter — выбрать первый вариант'),
-            onChanged: (v) => setState(() => hits1 = app.searchDrivers(v, limit: 8)),
+            onChanged: (v) => setState(() {
+              _refreshDates();
+              hits1 = app.searchDrivers(v, limit: 8);
+            }),
             onSubmitted: (v) {
+              _refreshDates();
               final h = app.searchDrivers(v, limit: 8);
               if (h.isEmpty) {
                 setState(() => status = 'Нет совпадений');
@@ -381,7 +436,7 @@ class _WaybillPageState extends State<WaybillPage> {
                           icon: const Icon(Icons.restart_alt, size: 20),
                           onPressed: () => setState(() {
                                 numberEdited = false;
-                                _refreshNumber(route);
+                                _refreshNumber(_eff(route));
                               }))
                       : null,
                 ),
@@ -395,7 +450,11 @@ class _WaybillPageState extends State<WaybillPage> {
                 readOnly: autoCode,
                 decoration: InputDecoration(
                   labelText: 'Маршрут в реестре',
-                  helperText: autoCode ? 'По буквам пунктов и груза' : 'Выберите пункты и груз в «Настройках»',
+                  helperText: custom
+                      ? 'Пункты/груз не как в маршруте'
+                      : autoCode
+                          ? 'По буквам пунктов и груза'
+                          : 'Выберите пункты и груз в «Настройках»',
                 ),
               ),
             ),
@@ -418,23 +477,57 @@ class _WaybillPageState extends State<WaybillPage> {
             tilePadding: EdgeInsets.zero,
             title: const Text('Данные рейса для бланка', style: TextStyle(fontWeight: FontWeight.w700)),
             subtitle: Text(
-              [loading.text, unloading.text].where((s) => s.isNotEmpty).join(' → ').ifEmpty('Заполните маршрут в «Настройках»'),
-              style: const TextStyle(color: C.muted),
+              [loading.text, unloading.text, cargo.text].where((s) => s.isNotEmpty).join(' → ').ifEmpty('Заполните маршрут в «Настройках»') +
+                  (custom ? ' · не как в маршруте' : ''),
+              style: TextStyle(color: custom ? C.warn : C.muted, fontWeight: custom ? FontWeight.w700 : null),
             ),
             childrenPadding: const EdgeInsets.only(bottom: 8),
             children: [
+              if (custom)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Banner2(
+                    'Пункты или груз выбраны на этот ПЛ: маршрут ${route.marsh.ifEmpty('—')}, номер по нему. Маршрут в «Настройках» не изменён.',
+                    action: TextButton(onPressed: () => _setPlaces(() {
+                          lpId = base.loadingPointId;
+                          upId = base.unloadingPointId;
+                          cargoId = base.cargoId;
+                        }), child: const Text('Как в маршруте')),
+                  ),
+                ),
               TextField(controller: organization, maxLines: 2, decoration: const InputDecoration(labelText: 'Организация (с реквизитами)')),
               const SizedBox(height: 10),
               TextField(controller: customer, decoration: const InputDecoration(labelText: 'Заказчик')),
               const SizedBox(height: 10),
               Row(children: [
-                Expanded(child: TextField(controller: loading, decoration: const InputDecoration(labelText: 'Пункт погрузки'))),
+                Expanded(
+                    child: RefDropdown(
+                        key: ValueKey('wb-lp-$lpId'),
+                        label: 'Пункт погрузки',
+                        text: withLetter,
+                        items: app.loadingPoints,
+                        value: lpId,
+                        onChanged: (v) => _setPlaces(() => lpId = v))),
                 const SizedBox(width: 10),
-                Expanded(child: TextField(controller: unloading, decoration: const InputDecoration(labelText: 'Пункт разгрузки'))),
+                Expanded(
+                    child: RefDropdown(
+                        key: ValueKey('wb-up-$upId'),
+                        label: 'Пункт разгрузки',
+                        text: withLetter,
+                        items: app.unloadingPoints,
+                        value: upId,
+                        onChanged: (v) => _setPlaces(() => upId = v))),
               ]),
               const SizedBox(height: 10),
               Row(children: [
-                Expanded(child: TextField(controller: cargo, decoration: const InputDecoration(labelText: 'Наименование груза'))),
+                Expanded(
+                    child: RefDropdown(
+                        key: ValueKey('wb-cg-$cargoId'),
+                        label: 'Груз',
+                        text: withLetter,
+                        items: app.cargo,
+                        value: cargoId,
+                        onChanged: (v) => _setPlaces(() => cargoId = v))),
                 const SizedBox(width: 10),
                 SizedBox(
                     width: 140,
