@@ -23,9 +23,9 @@ const oreCargo = 'руда';
 class DirectionReport {
   DirectionReport({
     required this.direction,
-    required this.issuedToday,
-    required this.tripsToday,
-    required this.tonsToday,
+    required this.issued,
+    required this.periodTrips,
+    required this.periodTons,
     required this.onLine,
     required this.trips,
     required this.tons,
@@ -36,17 +36,17 @@ class DirectionReport {
 
   final OreDirection direction;
 
-  /// Выдано ПЛ за день.
-  final int issuedToday;
+  /// Выдано ПЛ за период.
+  final int issued;
 
-  /// Сдано за день с тоннами: рейсы и тонны.
-  final int tripsToday;
-  final num tonsToday;
+  /// Сдано за период с тоннами: рейсы и тонны.
+  final int periodTrips;
+  final num periodTons;
 
-  /// Выданные и не сданные ПЛ.
+  /// Выданные и не сданные ПЛ на конец периода.
   final List<RegistryEntry> onLine;
 
-  /// Рейсы с начала сезона: ПЛ сдан и тонны заполнены. ПЛ без тонн рейсом не считается.
+  /// Рейсы с начала сезона по конец периода: ПЛ сдан и тонны заполнены. ПЛ без тонн рейсом не считается.
   final int trips;
   final num tons;
 
@@ -63,45 +63,61 @@ class DirectionReport {
   int get carsOnLine => {for (final e in onLine) e.carId ?? e.uuid}.length;
 }
 
-/// Отчёт на момент [at]: всё, что случилось позже, не учитывается — прошлый день можно пересобрать.
+/// Отчёт за период [from]–[to]. Что случилось позже [to], не учитывается: «на линии» и «с начала сезона» — как было
+/// на конец периода, поэтому вчерашний отчёт можно собрать и сегодня.
 class OreReport {
-  OreReport({required this.at, required this.season, required this.directions, this.wholeDay = false});
-  final DateTime at;
+  OreReport({required this.from, required this.to, required this.season, required this.directions, this.live = true});
+  final DateTime from;
+  final DateTime to;
   final String season;
   final List<DirectionReport> directions;
 
-  /// Отчёт за прошедший день целиком, а не на текущую минуту.
-  final bool wholeDay;
+  /// Конец периода — момент формирования, а не выбранное время в прошлом.
+  final bool live;
+
+  bool get _fromMidnight => from.hour == 0 && from.minute == 0;
+  bool get _toMidnight => to.hour == 23 && to.minute == 59;
+  bool get _oneDay => date(from) == date(to);
+
+  /// Обычный отчёт: с начала сегодняшнего дня по сейчас.
+  bool get isToday => live && _oneDay && _fromMidnight;
+
+  /// «30.12.2026, 19:12», «29.12.2026» (день целиком), «25.12.2026 – 27.12.2026» или со временем.
+  String get periodText {
+    if (_oneDay && _fromMidnight) return _toMidnight && !live ? date(from) : '${date(to)}, ${time(to)}';
+    if (_fromMidnight && _toMidnight) return '${date(from)} – ${date(to)}';
+    return '${date(from)} ${time(from)} – ${date(to)} ${time(to)}';
+  }
 }
 
 OreReport buildOreReport(
   Iterable<RegistryEntry> all, {
-  required DateTime at,
+  required DateTime from,
+  required DateTime to,
   required int? seasonId,
   required String season,
   required Map<int, Ref> loadingPoints,
   required Map<int, Ref> unloadingPoints,
   required Map<int, Ref> cargo,
-  bool wholeDay = false,
+  bool live = true,
 }) {
   Set<int> ids(Map<int, Ref> refs, String part) =>
       {for (final r in refs.values) if (r.name.toLowerCase().contains(part)) r.id};
-  final day = DateTime(at.year, at.month, at.day);
-  bool today(DateTime? t) => t != null && !t.isBefore(day) && !t.isAfter(at);
+  bool inPeriod(DateTime? t) => t != null && !t.isBefore(from) && !t.isAfter(to);
   final ore = ids(cargo, oreCargo);
   final rows = [for (final e in all) if ((seasonId == null || e.seasonId == seasonId) && ore.contains(e.cargoId)) e];
 
   DirectionReport one(OreDirection d) {
-    final from = ids(loadingPoints, d.from), to = ids(unloadingPoints, d.to);
-    var issued = 0, tripsToday = 0, trips = 0, fueled = 0;
-    num tonsToday = 0, tons = 0, fuel = 0;
+    final load = ids(loadingPoints, d.from), unload = ids(unloadingPoints, d.to);
+    var issued = 0, periodTrips = 0, trips = 0, fueled = 0;
+    num periodTons = 0, tons = 0, fuel = 0;
     final onLine = <RegistryEntry>[], noTons = <RegistryEntry>[], noFuel = <RegistryEntry>[];
     for (final e in rows) {
-      if (!from.contains(e.loadingPointId) || !to.contains(e.unloadingPointId)) continue;
-      if (e.issuedAt != null && e.issuedAt!.isAfter(at)) continue;
-      if (today(e.issuedAt)) issued++;
+      if (!load.contains(e.loadingPointId) || !unload.contains(e.unloadingPointId)) continue;
+      if (e.issuedAt != null && e.issuedAt!.isAfter(to)) continue;
+      if (inPeriod(e.issuedAt)) issued++;
       final back = e.returnedAt;
-      if (back == null || back.isAfter(at)) {
+      if (back == null || back.isAfter(to)) {
         onLine.add(e);
         continue;
       }
@@ -112,9 +128,9 @@ OreReport buildOreReport(
       }
       trips++;
       tons += t;
-      if (today(back)) {
-        tripsToday++;
-        tonsToday += t;
+      if (inPeriod(back)) {
+        periodTrips++;
+        periodTons += t;
       }
       final f = e.fuel ?? 0;
       if (f > 0) {
@@ -126,9 +142,9 @@ OreReport buildOreReport(
     }
     return DirectionReport(
       direction: d,
-      issuedToday: issued,
-      tripsToday: tripsToday,
-      tonsToday: tonsToday,
+      issued: issued,
+      periodTrips: periodTrips,
+      periodTons: periodTons,
       onLine: onLine,
       trips: trips,
       tons: tons,
@@ -138,22 +154,22 @@ OreReport buildOreReport(
     );
   }
 
-  return OreReport(at: at, season: season, wholeDay: wholeDay, directions: [for (final d in oreDirections) one(d)]);
+  return OreReport(from: from, to: to, season: season, live: live, directions: [for (final d in oreDirections) one(d)]);
 }
 
 /// Текст для мессенджера.
 String oreReportText(OreReport r, {String temperature = '', String dispatcher = ''}) {
   final b = StringBuffer()
-    ..writeln('Отчёт за ${date(r.at)}${r.wholeDay ? '' : ', ${time(r.at)}'}')
+    ..writeln('Отчёт за ${r.periodText}')
     ..writeln('Руда${r.season.isEmpty ? '' : ', ${r.season}'}');
   for (final d in r.directions) {
     b
       ..writeln()
       ..writeln(d.direction.title)
-      ..writeln(r.wholeDay ? 'За день:' : 'Сегодня:')
-      ..writeln('  Выдано путевых: ${d.issuedToday}')
-      ..writeln('  Перевезено: ${d.tripsToday == 0 ? '0 т' : '${tons(d.tonsToday)} т (${d.tripsToday} ${plural(d.tripsToday, 'рейс', 'рейса', 'рейсов')})'}')
-      ..writeln('На линии: ${d.carsOnLine}${d.carsOnLine == 0 ? '' : ' ТС'}');
+      ..writeln(r.isToday ? 'Сегодня:' : 'За период:')
+      ..writeln('  Выдано путевых: ${d.issued}')
+      ..writeln('  Перевезено: ${d.periodTrips == 0 ? '0 т' : '${tons(d.periodTons)} т (${d.periodTrips} ${plural(d.periodTrips, 'рейс', 'рейса', 'рейсов')})'}')
+      ..writeln('На линии${r.live ? '' : ' на ${date(r.to)} ${time(r.to)}'}: ${d.carsOnLine}${d.carsOnLine == 0 ? '' : ' ТС'}');
     if (d.trips == 0) {
       b.writeln('С начала сезона: рейсов ещё нет');
       continue;

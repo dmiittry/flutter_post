@@ -1283,21 +1283,18 @@ class AppController extends ChangeNotifier {
   /// Сезон отчёта: текущий по датам, иначе тот, что держит этот ПК.
   int? get reportSeasonId => currentSeasonId() ?? syncSeasonId;
 
-  /// Отчёт на сейчас ([day] — сегодня) или за прошедший день целиком.
-  OreReport oreReport({required DateTime day, int? seasonId, DateTime? now}) {
-    final t = now ?? DateTime.now();
-    final past = DateTime(day.year, day.month, day.day).isBefore(DateTime(t.year, t.month, t.day));
-    return buildOreReport(
-      registry,
-      at: past ? DateTime(day.year, day.month, day.day, 23, 59, 59) : t,
-      wholeDay: past,
-      seasonId: seasonId,
-      season: seasons[seasonId]?.name ?? '',
-      loadingPoints: loadingPoints,
-      unloadingPoints: unloadingPoints,
-      cargo: cargo,
-    );
-  }
+  /// Отчёт за период. [to] = null — по текущую минуту.
+  OreReport oreReport({required DateTime from, DateTime? to, int? seasonId}) => buildOreReport(
+        registry,
+        from: from,
+        to: to ?? DateTime.now(),
+        live: to == null,
+        seasonId: seasonId,
+        season: seasons[seasonId]?.name ?? '',
+        loadingPoints: loadingPoints,
+        unloadingPoints: unloadingPoints,
+        cargo: cargo,
+      );
 
   // ------------------------------------------------------------ обновление программы
 

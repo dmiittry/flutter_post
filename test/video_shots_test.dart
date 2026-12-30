@@ -527,7 +527,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('build-report')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pumpAndSettle();
-    mark('date', find.textContaining('Сегодня, '));
+    mark('date', find.byKey(const ValueKey('report-from-date')));
     mark('copy', find.text('Скопировать'));
     mark('csv', find.text('Кто на линии — для Excel'));
     mark('text', find.text('Текст отчёта'));

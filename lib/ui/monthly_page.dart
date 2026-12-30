@@ -8,6 +8,7 @@ import '../core/local_waybills.dart';
 import '../core/models.dart';
 import '../core/platform.dart';
 import 'contractors_page.dart';
+import 'dispatcher_dialog.dart';
 import 'people_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -95,6 +96,11 @@ class _MonthlyPageState extends State<MonthlyPage> {
     if (c == null) return toast(context, 'Выберите машину.', error: true);
     if (p == null) return toast(context, 'Выберите: ${kind.person.toLowerCase()}.', error: true);
     if (person2 != null && person2!.id == p.id) return toast(context, 'Машинист 1 и машинист 2 — один человек.', error: true);
+    var who = app.dispatcher;
+    if (who.isEmpty) {
+      who = await showDispatcherDialog(context, title: 'Кто выдаёт путевой лист?') ?? '';
+      if (who.isEmpty || !mounted) return;
+    }
     final w = LocalWaybill(
       kind: kind,
       number: int.tryParse(number.text.trim()) ?? 0,
@@ -106,7 +112,7 @@ class _MonthlyPageState extends State<MonthlyPage> {
       driver2: kind == LocalKind.spec ? person2 : null,
       organization: app.organizations[_organization(app)]?.fullText ?? '',
       mechanic: mechanic.text.trim(),
-      dispatcher: app.dispatcher,
+      dispatcher: who,
       createdAt: DateTime.now(),
     );
     final taken = [for (final m in w.months) if (app.localWaybillFor(kind, c.number, m) != null) m];
@@ -246,6 +252,13 @@ class _MonthlyPageState extends State<MonthlyPage> {
             ),
           ]),
           const SizedBox(height: 12),
+          PickerField(
+            label: 'Диспетчер (выдаёт ПЛ)',
+            value: app.dispatcher,
+            icon: Icons.headset_mic_outlined,
+            onTap: () => showDispatcherDialog(context),
+          ),
+          const SizedBox(height: 12),
           TextField(controller: mechanic, decoration: const InputDecoration(labelText: 'Механик')),
           const SizedBox(height: 12),
           RefDropdown(
@@ -273,7 +286,7 @@ class _MonthlyPageState extends State<MonthlyPage> {
     final q = norm(query.text);
     final list = [
       for (final w in app.localWaybills)
-        if (w.kind == kind && (q.isEmpty || norm('${w.numberText} ${w.regNumber} ${w.carText} ${w.brand} ${w.people} ${w.monthText}').contains(q))) w,
+        if (w.kind == kind && (q.isEmpty || norm('${w.numberText} ${w.regNumber} ${w.carText} ${w.brand} ${w.people} ${w.monthText} ${w.dispatcher}').contains(q))) w,
     ];
     return Panel(
       title: 'Реестр: ${kind.folder.toLowerCase()}',
@@ -300,7 +313,7 @@ class _MonthlyPageState extends State<MonthlyPage> {
                       subtitle: Text([
                         w.kind == LocalKind.car ? '${w.brand} ${w.regNumber}'.trim() : w.carText,
                         w.people,
-                        'создан ${dateTime(w.createdAt)}',
+                        'выдал ${w.dispatcher.isEmpty ? '—' : w.dispatcher} ${dateTime(w.createdAt)}',
                       ].join(' · ')),
                       trailing: Wrap(children: [
                         IconButton(

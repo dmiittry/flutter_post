@@ -13,8 +13,8 @@ import '../core/report.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// Отчёт по руде: два направления, показатели за сегодня, на линии и с начала сезона. Формируется кнопкой
-/// на текущую минуту — отправить можно в любое время. Прошедший день пересобирается целиком.
+/// Отчёт по руде: два направления, показатели за период, на линии и с начала сезона. По умолчанию — с начала
+/// сегодняшнего дня по текущую минуту; «от» и «до» можно поменять: вчера, неделя, любые часы.
 class ReportPage extends StatefulWidget {
   const ReportPage({super.key});
 
@@ -23,8 +23,52 @@ class ReportPage extends StatefulWidget {
 }
 
 class _ReportPageState extends State<ReportPage> {
-  /// Прошедший день; null — сегодня, на текущую минуту (программа может быть открыта сутками).
-  DateTime? past;
+  /// Период: null в «от» — начало сегодняшнего дня, null в «до» — текущая минута (программа бывает открыта сутками).
+  DateTime? from, to;
+
+  static DateTime get _today {
+    final t = DateTime.now();
+    return DateTime(t.year, t.month, t.day);
+  }
+
+  DateTime get _from => from ?? _today;
+
+  void _period(DateTime? a, DateTime? b) => setState(() {
+        from = a;
+        to = b;
+        report = null;
+      });
+
+  Future<void> _pickDate(bool start) async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+        context: context, initialDate: start ? _from : (to ?? now), firstDate: DateTime(2020), lastDate: now);
+    if (d == null || !mounted) return;
+    if (start) {
+      _period(DateTime(d.year, d.month, d.day), to);
+    } else {
+      // Прошедший день — до его конца, сегодняшний — по текущую минуту.
+      _period(from ?? _today, d.isBefore(_today) ? DateTime(d.year, d.month, d.day, 23, 59, 59) : null);
+    }
+  }
+
+  Future<void> _pickTime(bool start) async {
+    final v = start ? _from : (to ?? DateTime.now());
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(v),
+      initialEntryMode: TimePickerEntryMode.input,
+      builder: (context, child) =>
+          MediaQuery(data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true), child: child!),
+    );
+    if (t == null || !mounted) return;
+    if (start) {
+      _period(DateTime(v.year, v.month, v.day, t.hour, t.minute), to);
+    } else {
+      final end = DateTime(v.year, v.month, v.day, t.hour, t.minute, 59); // минута входит целиком
+      _period(from ?? _today, end.isAfter(DateTime.now()) ? null : end);
+    }
+  }
   final temperature = TextEditingController();
 
   /// Выбранный сезон; -1 — не трогали (текущий).
@@ -43,6 +87,9 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Future<void> _build(AppController app) async {
+    if (_from.isAfter(to ?? DateTime.now())) {
+      return toast(context, 'Начало периода позже конца — поменяйте «от» и «до».', error: true);
+    }
     setState(() => busy = true);
     // Сначала забрать свежие ПЛ с сайта: на других постах могли сдать путёвки минуту назад.
     await app.syncNow().timeout(const Duration(seconds: 20), onTimeout: () {});
@@ -51,7 +98,7 @@ class _ReportPageState extends State<ReportPage> {
       busy = false;
       stale = !app.online;
       staleSince = app.syncedAt;
-      report = app.oreReport(day: past ?? DateTime.now(), seasonId: season == -1 ? app.reportSeasonId : season);
+      report = app.oreReport(from: _from, to: to, seasonId: season == -1 ? app.reportSeasonId : season);
     });
   }
 
@@ -68,7 +115,7 @@ class _ReportPageState extends State<ReportPage> {
     try {
       final dir = Directory(await app.outputDir());
       await dir.create(recursive: true);
-      final f = File('${dir.path}${Platform.pathSeparator}На линии ${date(r.at)} ${time(r.at).replaceAll(':', '-')}.csv');
+      final f = File('${dir.path}${Platform.pathSeparator}На линии ${date(r.to)} ${time(r.to).replaceAll(':', '-')}.csv');
       await f.writeAsString(b.toString(), encoding: utf8, flush: true);
       await openFile(f.path);
       if (mounted) toast(context, 'Сохранено: ${f.path}');
@@ -95,21 +142,35 @@ class _ReportPageState extends State<ReportPage> {
               Panel(
                 title: 'Отчёт',
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.calendar_today_outlined, size: 18),
-                    label: Text(past == null ? 'Сегодня, ${date(DateTime.now())}' : 'За весь день ${date(past)}'),
-                    onPressed: () async {
-                      final d = await showDatePicker(
-                          context: context, initialDate: past ?? DateTime.now(), firstDate: DateTime(2020), lastDate: DateTime.now());
-                      if (d != null) {
-                        setState(() {
-                          final t = DateTime.now();
-                          past = d.isBefore(DateTime(t.year, t.month, t.day)) ? d : null;
-                          report = null;
-                        });
-                      }
-                    },
+                  const Text('Период отчёта', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  _MomentRow(
+                      label: 'От', value: _from, onDate: () => _pickDate(true), onTime: () => _pickTime(true), keyName: 'report-from'),
+                  const SizedBox(height: 8),
+                  _MomentRow(
+                    label: 'До',
+                    value: to ?? DateTime.now(),
+                    onDate: () => _pickDate(false),
+                    onTime: () => _pickTime(false),
+                    keyName: 'report-to',
+                    trailing: IconButton(
+                      key: const ValueKey('report-now'),
+                      tooltip: 'По текущее время',
+                      icon: const Icon(Icons.update),
+                      onPressed: () => _period(from, null),
+                    ),
                   ),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    ActionChip(label: const Text('Сегодня'), onPressed: () => _period(null, null)),
+                    ActionChip(
+                        label: const Text('Вчера'),
+                        onPressed: () => _period(
+                            DateTime(_today.year, _today.month, _today.day - 1), _today.subtract(const Duration(seconds: 1)))),
+                    ActionChip(
+                        label: const Text('7 дней'),
+                        onPressed: () => _period(DateTime(_today.year, _today.month, _today.day - 6), null)),
+                  ]),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int?>(
                     key: ValueKey('report-season-$seasonId-${seasons.length}'),
@@ -178,7 +239,7 @@ class _ReportPageState extends State<ReportPage> {
               ? const Card(
                   child: Center(child: EmptyNote('Нажмите «Формировать отчёт»', icon: Icons.summarize_outlined)))
               : ListView(children: [
-                  for (final d in r.directions) ...[_DirectionBlock(d, today: r.wholeDay ? 'за день' : 'сегодня'), const SizedBox(height: 14)],
+                  for (final d in r.directions) ...[_DirectionBlock(d, period: r.isToday ? 'сегодня' : 'за период'), const SizedBox(height: 14)],
                 ]),
         ),
       ]),
@@ -187,15 +248,15 @@ class _ReportPageState extends State<ReportPage> {
 }
 
 class _DirectionBlock extends StatelessWidget {
-  const _DirectionBlock(this.r, {required this.today});
+  const _DirectionBlock(this.r, {required this.period});
   final DirectionReport r;
-  final String today;
+  final String period;
 
   @override
   Widget build(BuildContext context) {
     final app = context.read<AppController>();
     Widget stat(String label, String value) => Container(
-          width: 168,
+          width: 178,
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(color: C.surfaceAlt, borderRadius: BorderRadius.circular(12)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -229,9 +290,9 @@ class _DirectionBlock extends StatelessWidget {
       title: r.direction.title,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Wrap(spacing: 10, runSpacing: 10, children: [
-          stat('Выдано $today', '${r.issuedToday}'),
-          stat('Рейсов $today', '${r.tripsToday}'),
-          stat('Перевезено $today, т', tons(r.tonsToday)),
+          stat('Выдано $period', '${r.issued}'),
+          stat('Рейсов $period', '${r.periodTrips}'),
+          stat('Перевезено $period, т', tons(r.periodTons)),
           stat('На линии, ТС', '${r.carsOnLine}'),
           stat('Рейсов за сезон', '${r.trips}'),
           stat('Всего, т', tons(r.tons)),
@@ -247,4 +308,37 @@ class _DirectionBlock extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// Строка периода: «От» / «До», кнопка даты и кнопка времени.
+class _MomentRow extends StatelessWidget {
+  const _MomentRow(
+      {required this.label, required this.value, required this.onDate, required this.onTime, required this.keyName, this.trailing});
+  final String label;
+  final DateTime value;
+  final VoidCallback onDate;
+  final VoidCallback onTime;
+  final String keyName;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        SizedBox(width: 30, child: Text(label, style: const TextStyle(color: C.muted))),
+        Expanded(
+          child: OutlinedButton.icon(
+            key: ValueKey('$keyName-date'),
+            onPressed: onDate,
+            icon: const Icon(Icons.calendar_today_outlined, size: 18),
+            label: Text(date(value)),
+          ),
+        ),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          key: ValueKey('$keyName-time'),
+          onPressed: onTime,
+          icon: const Icon(Icons.schedule, size: 18),
+          label: Text(time(value)),
+        ),
+        SizedBox(width: 48, child: trailing),
+      ]);
 }

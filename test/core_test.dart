@@ -148,13 +148,14 @@ void main() {
       pl('2026-12-30T10:00:00', cg: 2), // не руда
       pl('2026-12-30T10:00:00', lp: 3), // другое направление
     ];
-    OreReport at(DateTime t, {bool wholeDay = false}) => buildOreReport(all,
-        at: t, seasonId: 4, season: 'Зимник 2027', loadingPoints: loading, unloadingPoints: unloading, cargo: cargo, wholeDay: wholeDay);
+    OreReport at(DateTime to, {DateTime? from, bool live = true}) => buildOreReport(all,
+        from: from ?? DateTime(to.year, to.month, to.day), to: to, live: live,
+        seasonId: 4, season: 'Зимник 2027', loadingPoints: loading, unloadingPoints: unloading, cargo: cargo);
 
     test('на момент: за день, на линии, рейсы только с тоннами, прошлый сезон не входит', () {
       final r = at(DateTime(2026, 12, 30, 19, 12));
       final d = r.directions.first;
-      expect((d.issuedToday, d.tripsToday, d.tonsToday), (4, 2, 84));
+      expect((d.issued, d.periodTrips, d.periodTons), (4, 2, 84));
       expect(d.carsOnLine, 2); // машин две, открытых ПЛ три
       expect(d.onLine, hasLength(3));
       expect((d.trips, d.tons, d.avgTons, d.avgFuel), (3, 126, 42, 550));
@@ -163,9 +164,30 @@ void main() {
     });
 
     test('прошедший день — целиком, как было на его конец', () {
-      final d = at(DateTime(2026, 12, 29, 23, 59, 59), wholeDay: true).directions.first;
-      expect((d.issuedToday, d.tripsToday, d.tonsToday, d.trips), (2, 1, 42, 1));
+      final d = at(DateTime(2026, 12, 29, 23, 59, 59), live: false).directions.first;
+      expect((d.issued, d.periodTrips, d.periodTons, d.trips), (2, 1, 42, 1));
       expect(d.onLine, hasLength(2)); // сдадут их только 30-го
+    });
+
+    test('период: несколько дней и произвольные часы', () {
+      final week = at(DateTime(2026, 12, 30, 19, 12), from: DateTime(2026, 12, 28)).directions.first;
+      expect((week.issued, week.periodTrips, week.periodTons), (7, 3, 126));
+      // Ночь с 29-го 20:00 по 30-е 08:00: выдано два, сдан один.
+      final night = at(DateTime(2026, 12, 30, 8, 0, 59), from: DateTime(2026, 12, 29, 20), live: false).directions.first;
+      expect((night.issued, night.periodTrips, night.periodTons), (2, 1, 40));
+    });
+
+    test('заголовок периода', () {
+      String head(DateTime from, DateTime to, {bool live = false}) =>
+          oreReportText(at(to, from: from, live: live)).split('\n').first;
+      expect(head(DateTime(2026, 12, 29), DateTime(2026, 12, 29, 23, 59, 59)), 'Отчёт за 29.12.2026');
+      expect(head(DateTime(2026, 12, 25), DateTime(2026, 12, 27, 23, 59, 59)), 'Отчёт за 25.12.2026 – 27.12.2026');
+      expect(head(DateTime(2026, 12, 29, 20), DateTime(2026, 12, 30, 8)), 'Отчёт за 29.12.2026 20:00 – 30.12.2026 08:00');
+      expect(head(DateTime(2026, 12, 24), DateTime(2026, 12, 30, 19, 12), live: true),
+          'Отчёт за 24.12.2026 00:00 – 30.12.2026 19:12');
+      final past = oreReportText(at(DateTime(2026, 12, 29, 23, 59, 59), live: false));
+      expect(past, contains('За период:'));
+      expect(past, contains('На линии на 29.12.2026 23:59: 1 ТС'));
     });
 
     test('текст: время, рейсы, «на линии» — только машины', () {

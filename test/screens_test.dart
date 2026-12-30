@@ -259,6 +259,24 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await shot('12_otchet');
     expect(find.textContaining('Выдано путевых: '), findsOneWidget);
+    // Время «до» вписали руками, «Вчера» и «По текущее время».
+    await tester.tap(find.byKey(const ValueKey('report-to-time')));
+    await tester.pumpAndSettle();
+    await shot('12b_vremya');
+    await tester.enterText(find.byType(TextField).at(find.byType(TextField).evaluate().length - 2), '00');
+    await tester.enterText(find.byType(TextField).last, '00');
+    await tester.tap(find.text('ОК'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byKey(const ValueKey('report-to-time')), matching: find.text('00:00')), findsOneWidget);
+    expect(find.text('Текст отчёта'), findsNothing); // период сменился — отчёт нужно собрать заново
+    await tester.tap(find.text('Вчера'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('build-report')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await shot('12c_vchera');
+    expect(find.textContaining('За период:'), findsOneWidget);
+    await tester.tap(find.text('Сегодня'));
+    await tester.pumpAndSettle();
 
     // Месячные ПЛ: машинист заводится из формы, ПЛ — в отдельный реестр, на сайт не уходит.
     final queued = app.outboxCount;
