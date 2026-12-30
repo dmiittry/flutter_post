@@ -124,49 +124,74 @@ void main() {
     });
   });
 
-  group('отчёт за смену', () {
-    final route = RoutePreset(key: 'r', name: 'НГОК-Нежданка', prefix: 'НГОК-');
-    final now = DateTime(2026, 12, 9, 19, 30);
-    RegistryEntry pl(String n, int car, String issued, {String? back, num? tonn}) => RegistryEntry(n, {
-          'numberPL': n,
-          'number': car,
-          'dataPOPL': issued,
-          'dataSDPL': ?back,
-          'tonn': ?tonn,
+  group('отчёт по руде', () {
+    Map<int, Ref> refs(Map<int, String> m) => {for (final e in m.entries) e.key: Ref({'id': e.key, 'name': e.value})};
+    final loading = refs({1: 'Прогноз-Серебро', 2: 'с. Тополиное', 3: 'пгт. Нижний-Бестях'});
+    final unloading = refs({1: 'с. Тополиное', 2: 'ГОК "Нежданинское"'});
+    final cargo = refs({1: 'Руда', 2: 'ТМЦ'});
+    var id = 0;
+    RegistryEntry pl(String issued, {String? back, num? tonn, num? fuel, int car = 1, int lp = 1, int up = 1, int cg = 1, int season = 4}) =>
+        RegistryEntry('u${++id}', {
+          'id': id, 'numberPL': 'ПТ-Р-$id', 'number': car, 'loading_point': lp, 'unloading_point': up, 'gruz': cg, 'season': season,
+          'dataPOPL': issued, 'dataSDPL': ?back, 'tonn': ?tonn, 'fuel_consumption': ?fuel,
         });
     final all = [
-      pl('НГОК-1', 1, '2026-12-09T09:00:00', back: '2026-12-09T18:00:00', tonn: 40), // выдан и приехал в смену
-      pl('НГОК-2', 2, '2026-12-09T10:00:00'), // на линии
-      pl('НГОК-3', 3, '2026-12-01T10:00:00', back: '2026-12-04T10:00:00', tonn: 35), // 5 дней — ремонт
-      pl('НГОК-4', 4, '2026-11-01T10:00:00', back: '2026-11-15T10:00:00', tonn: 30), // 24 дня — домой
-      pl('НГОК-5', 2, '2026-12-05T10:00:00', back: '2026-12-06T10:00:00', tonn: 20), // та же машина, сейчас на линии
-      pl('ПРОГНОЗ-1', 5, '2026-12-09T09:00:00', back: '2026-12-09T12:00:00', tonn: 99), // другой маршрут
+      pl('2026-12-29T20:00:00', back: '2026-12-30T03:00:00', tonn: 40, fuel: 600), // сдан ночью — сегодняшний
+      pl('2026-12-30T01:00:00', back: '2026-12-30T18:00:00', tonn: 44, fuel: 500),
+      pl('2026-12-28T10:00:00', back: '2026-12-29T10:00:00', tonn: 42), // без ГСМ — рейс, но не в среднем расходе
+      pl('2026-12-29T10:00:00', back: '2026-12-30T11:00:00', fuel: 700), // без тонн — не рейс
+      pl('2026-12-30T09:00:00', car: 7), // на линии
+      pl('2026-12-30T10:00:00', car: 7), // та же машина, второй открытый ПЛ
+      pl('2026-12-30T12:00:00', car: 8),
+      pl('2026-12-30T19:30:00', car: 9), // выдан позже момента отчёта
+      pl('2025-12-30T10:00:00', back: '2025-12-31T10:00:00', tonn: 1000, season: 1), // прошлая зима
+      pl('2026-12-30T10:00:00', cg: 2), // не руда
+      pl('2026-12-30T10:00:00', lp: 3), // другое направление
     ];
+    OreReport at(DateTime t, {bool wholeDay = false}) => buildOreReport(all,
+        at: t, seasonId: 4, season: 'Зимник 2027', loadingPoints: loading, unloadingPoints: unloading, cargo: cargo, wholeDay: wholeDay);
 
-    test('1 смена: выдано, приехали, груз, на линии, простой/ремонт/домой', () {
-      final r = buildReport(route, all, shift: 1, now: now);
-      expect(r.issued, 2);
-      expect(r.arrived, 1);
-      expect(r.tonsShift, 40);
-      expect(r.tonsMonth, 40 + 35 + 20);
-      expect(r.tonsTotal, 40 + 35 + 30 + 20);
-      expect(r.onLine.map((e) => e.numberPL), ['НГОК-2']);
-      expect(r.idleCount(IdleKind.idle), 1);
-      expect(r.idleCount(IdleKind.repair), 1);
-      expect(r.idleCount(IdleKind.home), 1);
-      final text = reportText([r], shift: 1, now: now, temperature: '-41', dispatcher: 'Софронов В.Д.');
-      expect(text, endsWith('Диспетчер: Софронов В.Д.'));
-      expect(text, contains('Отчёт за 1 смену'));
-      expect(text, contains('Груз за смену: *40,00* т'));
-      expect(text, contains('Температура сегодня: -41 °C'));
+    test('на момент: за день, на линии, рейсы только с тоннами, прошлый сезон не входит', () {
+      final r = at(DateTime(2026, 12, 30, 19, 12));
+      final d = r.directions.first;
+      expect((d.issuedToday, d.tripsToday, d.tonsToday), (4, 2, 84));
+      expect(d.carsOnLine, 2); // машин две, открытых ПЛ три
+      expect(d.onLine, hasLength(3));
+      expect((d.trips, d.tons, d.avgTons, d.avgFuel), (3, 126, 42, 550));
+      expect((d.noTons.length, d.noFuel.length), (1, 1));
+      expect(r.directions.last.trips, 0);
     });
 
-    test('2 смена: с 20:00 вчера до 08:00 сегодня', () {
-      final w = ShiftWindow.of(2, DateTime(2026, 12, 9, 7));
-      expect(w.contains(DateTime(2026, 12, 8, 21)), isTrue);
-      expect(w.contains(DateTime(2026, 12, 9, 7, 59)), isTrue);
-      expect(w.contains(DateTime(2026, 12, 9, 8)), isFalse);
-      expect(w.contains(DateTime(2026, 12, 8, 19, 59)), isFalse);
+    test('прошедший день — целиком, как было на его конец', () {
+      final d = at(DateTime(2026, 12, 29, 23, 59, 59), wholeDay: true).directions.first;
+      expect((d.issuedToday, d.tripsToday, d.tonsToday, d.trips), (2, 1, 42, 1));
+      expect(d.onLine, hasLength(2)); // сдадут их только 30-го
+    });
+
+    test('текст: время, рейсы, «на линии» — только машины', () {
+      expect(oreReportText(at(DateTime(2026, 12, 30, 19, 12)), dispatcher: 'Софронова В. Д.'), '''
+Отчёт за 30.12.2026, 19:12
+Руда, Зимник 2027
+
+ПРОГНОЗ-СЕРЕБРО → ТОПОЛИНОЕ
+Сегодня:
+  Выдано путевых: 4
+  Перевезено: 84,00 т (2 рейса)
+На линии: 2 ТС
+С начала сезона:
+  Рейсов: 3
+  Перевезено: 126,00 т
+  Средний тоннаж: 42,00 т
+  Средний расход ГСМ: 550 л на рейс
+
+ТОПОЛИНОЕ → НЕЖДАНКА
+Сегодня:
+  Выдано путевых: 0
+  Перевезено: 0 т
+На линии: 0
+С начала сезона: рейсов ещё нет
+
+Диспетчер: Софронова В. Д.''');
     });
   });
 

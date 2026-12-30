@@ -13,8 +13,8 @@ import '../core/report.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// Отчёт за смену: выдано путёвок, приехали, груз за смену/месяц/всего, кто на линии, кто в простое,
-/// ремонте или уехал домой. Текст копируется в мессенджер, списки сохраняются для Excel.
+/// Отчёт по руде: два направления, показатели за сегодня, на линии и с начала сезона. Формируется кнопкой
+/// на текущую минуту — отправить можно в любое время. Прошедший день пересобирается целиком.
 class ReportPage extends StatefulWidget {
   const ReportPage({super.key});
 
@@ -23,11 +23,18 @@ class ReportPage extends StatefulWidget {
 }
 
 class _ReportPageState extends State<ReportPage> {
-  // Отчёт пишут в конце смены: утром — за ночную (20–08), после полудня — за дневную (08–20).
-  int shift = DateTime.now().hour < 12 ? 2 : 1;
-  DateTime day = DateTime.now();
+  /// Прошедший день; null — сегодня, на текущую минуту (программа может быть открыта сутками).
+  DateTime? past;
   final temperature = TextEditingController();
-  Set<String>? selected;
+
+  /// Выбранный сезон; -1 — не трогали (текущий).
+  int? season = -1;
+  OreReport? report;
+  bool busy = false;
+
+  /// С сайтом перед отчётом связаться не удалось: данные — на это время.
+  DateTime? staleSince;
+  bool stale = false;
 
   @override
   void dispose() {
@@ -35,25 +42,33 @@ class _ReportPageState extends State<ReportPage> {
     super.dispose();
   }
 
-  Future<void> _saveCsv(AppController app, List<RouteReport> reports) async {
-    final b = StringBuffer('﻿');
+  Future<void> _build(AppController app) async {
+    setState(() => busy = true);
+    // Сначала забрать свежие ПЛ с сайта: на других постах могли сдать путёвки минуту назад.
+    await app.syncNow().timeout(const Duration(seconds: 20), onTimeout: () {});
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      stale = !app.online;
+      staleSince = app.syncedAt;
+      report = app.oreReport(day: past ?? DateTime.now(), seasonId: season == -1 ? app.reportSeasonId : season);
+    });
+  }
+
+  Future<void> _saveCsv(AppController app, OreReport r) async {
+    final b = StringBuffer('\uFEFF');
     String line(List<String> cells) => '${cells.map((c) => '"${c.replaceAll('"', '""')}"').join(';')}\r\n';
-    b.write(line(['Маршрут', 'Состояние', '№ ПЛ', 'Выдан', 'Водитель', 'Подрядчик', 'Марка', 'Номер ТС', 'Сдан', 'Дней']));
-    for (final r in reports) {
-      for (final e in r.onLine) {
-        b.write(line([r.route.name, 'в пути', e.numberPL, dateTime(e.issuedAt), titleCase(app.driverName(e.driverId)),
-          app.contractorName(e.contractorId), app.carMarka(e.carId), app.carNumber(e.carId), '', '']));
-      }
-      for (final c in r.idle) {
-        final e = c.last;
-        b.write(line([r.route.name, c.kind.label, e.numberPL, dateTime(e.issuedAt), titleCase(app.driverName(e.driverId)),
-          app.contractorName(e.contractorId), app.carMarka(e.carId), app.carNumber(e.carId), date(e.returnedAt), '${c.days}']));
+    b.write(line(['Направление', '№ ПЛ', 'Выдан', 'Водитель', 'Подрядчик', 'Марка', 'Номер ТС']));
+    for (final d in r.directions) {
+      for (final e in d.onLine) {
+        b.write(line([d.direction.title, e.numberPL, dateTime(e.issuedAt), titleCase(app.driverName(e.driverId)),
+          app.contractorName(e.contractorId), app.carMarka(e.carId), app.carNumber(e.carId)]));
       }
     }
     try {
       final dir = Directory(await app.outputDir());
       await dir.create(recursive: true);
-      final f = File('${dir.path}${Platform.pathSeparator}Список водителей ${date(day)} смена $shift.csv');
+      final f = File('${dir.path}${Platform.pathSeparator}На линии ${date(r.at)} ${time(r.at).replaceAll(':', '-')}.csv');
       await f.writeAsString(b.toString(), encoding: utf8, flush: true);
       await openFile(f.path);
       if (mounted) toast(context, 'Сохранено: ${f.path}');
@@ -65,111 +80,122 @@ class _ReportPageState extends State<ReportPage> {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppController>();
-    final chosen = selected ?? {for (final r in app.routes) if (r.configured) r.key};
-    final routes = [for (final r in app.routes) if (chosen.contains(r.key)) r];
-    final now = DateTime(day.year, day.month, day.day, DateTime.now().hour, DateTime.now().minute);
-    final reports = app.reports(shift: shift, now: now, only: routes);
-    final text = reportText(reports, shift: shift, now: now, temperature: temperature.text, dispatcher: app.dispatcher);
+    final r = report;
+    final text = r == null ? '' : oreReportText(r, temperature: temperature.text, dispatcher: app.dispatcher);
+    final seasonId = season == -1 ? app.reportSeasonId : season;
+    final seasons = app.seasons.values.toList()..sort((a, b) => b.id.compareTo(a.id));
+    final wrongCopy = app.syncSeasonId != null && app.syncSeasonId != seasonId;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SizedBox(
-          width: 420,
+          width: 440,
           child: SingleChildScrollView(
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Panel(
-                title: 'Параметры',
+                title: 'Отчёт',
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  SegmentedButton<int>(
-                    segments: const [
-                      ButtonSegment(value: 1, label: Text('1 смена (08–20)')),
-                      ButtonSegment(value: 2, label: Text('2 смена (20–08)')),
-                    ],
-                    selected: {shift},
-                    showSelectedIcon: false,
-                    onSelectionChanged: (s) => setState(() => shift = s.first),
-                  ),
-                  const SizedBox(height: 12),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.calendar_today_outlined, size: 18),
-                    label: Text('Дата: ${date(day)}'),
+                    label: Text(past == null ? 'Сегодня, ${date(DateTime.now())}' : 'За весь день ${date(past)}'),
                     onPressed: () async {
                       final d = await showDatePicker(
-                          context: context, initialDate: day, firstDate: DateTime(2020), lastDate: DateTime.now());
-                      if (d != null) setState(() => day = d);
+                          context: context, initialDate: past ?? DateTime.now(), firstDate: DateTime(2020), lastDate: DateTime.now());
+                      if (d != null) {
+                        setState(() {
+                          final t = DateTime.now();
+                          past = d.isBefore(DateTime(t.year, t.month, t.day)) ? d : null;
+                          report = null;
+                        });
+                      }
                     },
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    key: ValueKey('report-season-$seasonId-${seasons.length}'),
+                    initialValue: seasons.any((s) => s.id == seasonId) ? seasonId : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Сезон'),
+                    items: [
+                      const DropdownMenuItem<int?>(value: null, child: Text('Все сезоны')),
+                      for (final s in seasons) DropdownMenuItem<int?>(value: s.id, child: Text(s.name)),
+                    ],
+                    onChanged: (v) => setState(() {
+                      season = v;
+                      report = null;
+                    }),
                   ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: temperature,
-                    decoration: const InputDecoration(labelText: 'Температура сегодня, °C (необязательно)'),
+                    decoration: const InputDecoration(labelText: 'Температура, °C (необязательно)'),
                     onChanged: (_) => setState(() {}),
                   ),
-                  const SizedBox(height: 12),
-                  const Text('Маршруты', style: TextStyle(fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 6),
-                  Wrap(spacing: 8, runSpacing: 8, children: [
-                    for (final r in app.routes)
-                      FilterChip(
-                        label: Text(r.name),
-                        selected: chosen.contains(r.key),
-                        onSelected: (v) => setState(() {
-                          final s = {...chosen};
-                          v ? s.add(r.key) : s.remove(r.key);
-                          selected = s;
-                        }),
-                      ),
-                  ]),
+                  const SizedBox(height: 14),
+                  FilledButton.icon(
+                    key: const ValueKey('build-report'),
+                    onPressed: busy ? null : () => _build(app),
+                    icon: const Icon(Icons.summarize_outlined),
+                    label: Text(busy ? 'Формируется…' : 'Формировать отчёт'),
+                  ),
                 ]),
               ),
-              const SizedBox(height: 14),
-              Panel(
-                title: 'Текст отчёта',
-                trailing: IconButton(
-                  tooltip: 'Скопировать',
-                  icon: const Icon(Icons.copy),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: text));
-                    toast(context, 'Отчёт скопирован — вставьте в мессенджер.');
-                  },
-                ),
-                child: SelectableText(text, style: const TextStyle(fontSize: 14, height: 1.4)),
-              ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: reports.isEmpty ? null : () => _saveCsv(app, reports),
-                icon: const Icon(Icons.table_view_outlined),
-                label: const Text('Список водителей для Excel'),
-              ),
-              if (!app.routes.any((r) => r.configured)) ...[
+              if (wrongCopy) ...[
                 const SizedBox(height: 12),
-                const Banner2('Чтобы отчёт находил ПЛ маршрута, укажите в «Настройках» приставку номера ПЛ '
-                    'или пункты погрузки и разгрузки.'),
+                Banner2('На этом ПК загружен только «${app.syncSeasonName}», отчёт по другому сезону будет неполным.'),
+              ],
+              if (r != null) ...[
+                const SizedBox(height: 14),
+                if (stale) ...[
+                  Banner2('Нет связи с сайтом: в отчёте данные на ${staleSince == null ? 'последний обмен' : dateTime(staleSince)}.'),
+                  const SizedBox(height: 12),
+                ],
+                Panel(
+                  title: 'Текст отчёта',
+                  trailing: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.copy, size: 18),
+                    label: const Text('Скопировать'),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: text));
+                      toast(context, 'Отчёт скопирован — вставьте в мессенджер.');
+                    },
+                  ),
+                  child: SelectableText(text, style: const TextStyle(fontSize: 14, height: 1.4)),
+                ),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed: () => _saveCsv(app, r),
+                  icon: const Icon(Icons.table_view_outlined),
+                  label: const Text('Кто на линии — для Excel'),
+                ),
               ],
             ]),
           ),
         ),
         const SizedBox(width: 18),
         Expanded(
-          child: ListView(children: [
-            for (final r in reports) ...[_RouteBlock(r), const SizedBox(height: 14)],
-            if (reports.isEmpty) const Card(child: EmptyNote('Выберите маршрут')),
-          ]),
+          child: r == null
+              ? const Card(
+                  child: Center(child: EmptyNote('Нажмите «Формировать отчёт»', icon: Icons.summarize_outlined)))
+              : ListView(children: [
+                  for (final d in r.directions) ...[_DirectionBlock(d, today: r.wholeDay ? 'за день' : 'сегодня'), const SizedBox(height: 14)],
+                ]),
         ),
       ]),
     );
   }
 }
 
-class _RouteBlock extends StatelessWidget {
-  const _RouteBlock(this.r);
-  final RouteReport r;
+class _DirectionBlock extends StatelessWidget {
+  const _DirectionBlock(this.r, {required this.today});
+  final DirectionReport r;
+  final String today;
 
   @override
   Widget build(BuildContext context) {
     final app = context.read<AppController>();
     Widget stat(String label, String value) => Container(
-          width: 150,
+          width: 168,
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(color: C.surfaceAlt, borderRadius: BorderRadius.circular(12)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -178,55 +204,46 @@ class _RouteBlock extends StatelessWidget {
             Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
           ]),
         );
-    String carLine(RegistryEntry e) => [
-          titleCase(app.driverName(e.driverId)),
-          app.contractorName(e.contractorId),
-          '${app.carMarka(e.carId)} ${app.carNumber(e.carId)}'.trim(),
-        ].where((s) => s.isNotEmpty).join(' · ');
+    Widget list(String title, List<RegistryEntry> rows, {Color? color}) => ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text('$title (${rows.length})', style: TextStyle(fontWeight: FontWeight.w700, color: color)),
+          children: [
+            for (final e in rows)
+              InkWell(
+                onDoubleTap: () => app.openInRegistry.value = e,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${e.numberPL} · выдан ${dateTime(e.issuedAt)}${e.returned ? ' · сдан ${dateTime(e.returnedAt)}' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text([
+                    titleCase(app.driverName(e.driverId)),
+                    app.contractorName(e.contractorId),
+                    '${app.carMarka(e.carId)} ${app.carNumber(e.carId)}'.trim(),
+                  ].where((s) => s.isNotEmpty).join(' · ')),
+                ),
+              ),
+          ],
+        );
     return Panel(
-      title: r.route.name,
+      title: r.direction.title,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Wrap(spacing: 10, runSpacing: 10, children: [
-          stat('Выдано путёвок', '${r.issued}'),
-          stat('Приехали', '${r.arrived}'),
-          stat('Груз за смену, т', tons(r.tonsShift)),
-          stat('Груз за месяц, т', tons(r.tonsMonth)),
-          stat('Всего груза, т', tons(r.tonsTotal)),
-          stat('На линии', '${r.onLine.length}'),
-          stat('Простой / ремонт / домой',
-              '${r.idleCount(IdleKind.idle)} / ${r.idleCount(IdleKind.repair)} / ${r.idleCount(IdleKind.home)}'),
+          stat('Выдано $today', '${r.issuedToday}'),
+          stat('Рейсов $today', '${r.tripsToday}'),
+          stat('Перевезено $today, т', tons(r.tonsToday)),
+          stat('На линии, ТС', '${r.carsOnLine}'),
+          stat('Рейсов за сезон', '${r.trips}'),
+          stat('Всего, т', tons(r.tons)),
+          stat('Средний тоннаж, т', r.avgTons == null ? '—' : tons(r.avgTons!)),
+          stat('Средний ГСМ, л/рейс', r.avgFuel == null ? '—' : '${r.avgFuel!.round()}'),
         ]),
-        const SizedBox(height: 14),
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: Text('На линии (${r.onLine.length})', style: const TextStyle(fontWeight: FontWeight.w700)),
-          children: [
-            for (final e in r.onLine)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text('${e.numberPL} · выдан ${dateTime(e.issuedAt)}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(carLine(e)),
-              ),
-          ],
-        ),
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: Text('Не на линии (${r.idle.length})', style: const TextStyle(fontWeight: FontWeight.w700)),
-          children: [
-            for (final c in r.idle)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text('${app.carNumber(c.last.carId)} · сдал ${date(c.last.returnedAt)} (${c.days} ${plural(c.days, 'день', 'дня', 'дней')})',
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(carLine(c.last)),
-                trailing: Pill(c.kind.label,
-                    color: c.kind == IdleKind.home ? C.muted : (c.kind == IdleKind.repair ? C.warn : C.info),
-                    bg: c.kind == IdleKind.home ? C.surfaceAlt : (c.kind == IdleKind.repair ? C.warnSoft : C.infoSoft)),
-              ),
-          ],
-        ),
+        const SizedBox(height: 10),
+        if (r.noTons.isNotEmpty) list('Сданы без тонн — в рейсы не вошли', r.noTons, color: C.bad),
+        if (r.noFuel.isNotEmpty) list('Без ГСМ — не вошли в средний расход', r.noFuel, color: C.warn),
+        list('На линии', r.onLine),
+        if (r.noTons.isNotEmpty || r.noFuel.isNotEmpty)
+          const Text('Двойной щелчок по ПЛ — открыть его в реестре и дозаполнить.', style: TextStyle(color: C.muted, fontSize: 12.5)),
       ]),
     );
   }

@@ -79,6 +79,14 @@ class LocalDb {
         PRAGMA user_version = 1;
       ''');
     }
+    if (version < 2) {
+      // Месячные ПЛ легковых и спецтехники и их водители/машинисты: только на этом ПК, с сайтом не сверяются.
+      db.execute('''
+        CREATE TABLE local_people (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+        CREATE TABLE local_waybills (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+        PRAGMA user_version = 2;
+      ''');
+    }
   }
 
   T transaction<T>(T Function() body) {
@@ -306,6 +314,24 @@ class LocalDb {
     final t = parseTime(j['dataPOPL']);
     return t == null ? null : apiDateTime(t);
   }
+
+  // ------------------------------------------------------------ месячные ПЛ и люди этого ПК
+
+  List<(int, Map<String, dynamic>)> localRows(String table) => [
+        for (final r in db.select('SELECT id, data FROM $table ORDER BY id DESC'))
+          (r['id'] as int, Map<String, dynamic>.from(jsonDecode(r['data'] as String) as Map)),
+      ];
+
+  int putLocalRow(String table, int? id, Map<String, dynamic> data) {
+    if (id == null) {
+      db.execute('INSERT INTO $table(data) VALUES(?)', [jsonEncode(data)]);
+      return db.lastInsertRowId;
+    }
+    db.execute('UPDATE $table SET data = ? WHERE id = ?', [jsonEncode(data), id]);
+    return id;
+  }
+
+  void deleteLocalRow(String table, int id) => db.execute('DELETE FROM $table WHERE id = ?', [id]);
 
   // ------------------------------------------------------------ очередь
 

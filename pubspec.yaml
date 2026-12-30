@@ -36,3 +36,6 @@ flutter:
   assets:
     # Шаблон путевого листа (из программы «Пост»): метки {number_pl}, {driver_name} и т.д.
     - assets/shablon.xlsx
+    # Месячные ПЛ легковых и спецтехники (готовит tool/prepare_templates.py).
+    - assets/pl_car.xlsx
+    - assets/pl_spec.xlsx

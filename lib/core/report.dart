@@ -1,160 +1,171 @@
 import 'format.dart';
 import 'models.dart';
 
-/// Состояние ТС, которое сейчас не в рейсе (как в старом отчёте): по дням с последней сдачи ПЛ.
-enum IdleKind {
-  idle('простой'),
-  repair('ремонт'),
-  home('домой');
+/// Направление отчёта: руда из одного места в другое. Пункты узнаются по названию справочника сайта, поэтому
+/// отчёт не зависит от кнопок маршрутов и приставок номеров на этом ПК.
+class OreDirection {
+  const OreDirection(this.title, this.from, this.to);
+  final String title;
 
-  const IdleKind(this.label);
-  final String label;
+  /// Часть названия пункта погрузки и разгрузки, строчными («с. Тополиное» → «тополин»).
+  final String from;
+  final String to;
 }
 
-class IdleCar {
-  IdleCar(this.last, this.days, this.kind);
-  final RegistryEntry last;
-  final int days;
-  final IdleKind kind;
-}
+/// Отчёт — только по этим двум направлениям (решение владельца, 30.12.2026).
+const oreDirections = [
+  OreDirection('ПРОГНОЗ-СЕРЕБРО → ТОПОЛИНОЕ', 'прогноз', 'тополин'),
+  OreDirection('ТОПОЛИНОЕ → НЕЖДАНКА', 'тополин', 'неждан'),
+];
+const oreCargo = 'руда';
 
-/// Смена: 1 — день 08:00–20:00 сегодня; 2 — ночь 20:00 вчера – 08:00 сегодня.
-class ShiftWindow {
-  ShiftWindow(this.start, this.end);
-
-  factory ShiftWindow.of(int shift, DateTime day) {
-    final d = DateTime(day.year, day.month, day.day);
-    return shift == 1
-        ? ShiftWindow(d.add(const Duration(hours: 8)), d.add(const Duration(hours: 20)))
-        : ShiftWindow(d.subtract(const Duration(hours: 4)), d.add(const Duration(hours: 8)));
-  }
-
-  final DateTime start;
-  final DateTime end;
-
-  bool contains(DateTime? t) => t != null && !t.isBefore(start) && t.isBefore(end);
-}
-
-/// Отчёт по маршруту — то, что старая программа печатала кнопкой «Создать отчёт».
-class RouteReport {
-  RouteReport({
-    required this.route,
-    required this.issued,
-    required this.arrived,
-    required this.tonsShift,
-    required this.tonsMonth,
-    required this.tonsTotal,
+/// Показатели одного направления на момент формирования.
+class DirectionReport {
+  DirectionReport({
+    required this.direction,
+    required this.issuedToday,
+    required this.tripsToday,
+    required this.tonsToday,
     required this.onLine,
-    required this.idle,
-    required this.cars,
+    required this.trips,
+    required this.tons,
+    required this.avgFuel,
+    required this.noTons,
+    required this.noFuel,
   });
 
-  final RoutePreset route;
+  final OreDirection direction;
 
-  /// Выдано путёвок за смену.
-  final int issued;
+  /// Выдано ПЛ за день.
+  final int issuedToday;
 
-  /// Приехали (сдали ПЛ с тоннами) за смену.
-  final int arrived;
-  final num tonsShift;
-  final num tonsMonth;
-  final num tonsTotal;
+  /// Сдано за день с тоннами: рейсы и тонны.
+  final int tripsToday;
+  final num tonsToday;
 
-  /// ПЛ без даты сдачи — машины на линии.
+  /// Выданные и не сданные ПЛ.
   final List<RegistryEntry> onLine;
 
-  /// Машины не на линии: простой / ремонт / домой.
-  final List<IdleCar> idle;
+  /// Рейсы с начала сезона: ПЛ сдан и тонны заполнены. ПЛ без тонн рейсом не считается.
+  final int trips;
+  final num tons;
 
-  /// Сколько всего разных ТС работало на маршруте.
-  final int cars;
+  /// Литров на рейс — по рейсам, где есть заправка. null — таких нет.
+  final num? avgFuel;
 
-  int idleCount(IdleKind k) => idle.where((c) => c.kind == k).length;
+  /// Сданы, но без тонн (в рейсы не вошли) и рейсы без ГСМ (не вошли в средний расход).
+  final List<RegistryEntry> noTons;
+  final List<RegistryEntry> noFuel;
+
+  num? get avgTons => trips == 0 ? null : tons / trips;
+
+  /// Машин на линии: у одной может быть два открытых ПЛ. ПЛ без ТС считается отдельной машиной.
+  int get carsOnLine => {for (final e in onLine) e.carId ?? e.uuid}.length;
 }
 
-RouteReport buildReport(RoutePreset route, Iterable<RegistryEntry> all, {required int shift, required DateTime now}) {
-  final rows = all.where(route.matches).toList()
-    ..sort((a, b) => (a.issuedAt ?? DateTime(1900)).compareTo(b.issuedAt ?? DateTime(1900)));
-  final window = ShiftWindow.of(shift, now);
-  var issued = 0, arrived = 0;
-  num tShift = 0, tMonth = 0, tTotal = 0;
-  final onLine = <RegistryEntry>[];
-  final lastByCar = <int, RegistryEntry>{};
-  for (final e in rows) {
-    if (window.contains(e.issuedAt)) issued++;
-    final t = e.tonn;
-    if (t != null) {
-      tTotal += t;
-      if (window.contains(e.returnedAt)) {
-        tShift += t;
-        arrived++;
+/// Отчёт на момент [at]: всё, что случилось позже, не учитывается — прошлый день можно пересобрать.
+class OreReport {
+  OreReport({required this.at, required this.season, required this.directions, this.wholeDay = false});
+  final DateTime at;
+  final String season;
+  final List<DirectionReport> directions;
+
+  /// Отчёт за прошедший день целиком, а не на текущую минуту.
+  final bool wholeDay;
+}
+
+OreReport buildOreReport(
+  Iterable<RegistryEntry> all, {
+  required DateTime at,
+  required int? seasonId,
+  required String season,
+  required Map<int, Ref> loadingPoints,
+  required Map<int, Ref> unloadingPoints,
+  required Map<int, Ref> cargo,
+  bool wholeDay = false,
+}) {
+  Set<int> ids(Map<int, Ref> refs, String part) =>
+      {for (final r in refs.values) if (r.name.toLowerCase().contains(part)) r.id};
+  final day = DateTime(at.year, at.month, at.day);
+  bool today(DateTime? t) => t != null && !t.isBefore(day) && !t.isAfter(at);
+  final ore = ids(cargo, oreCargo);
+  final rows = [for (final e in all) if ((seasonId == null || e.seasonId == seasonId) && ore.contains(e.cargoId)) e];
+
+  DirectionReport one(OreDirection d) {
+    final from = ids(loadingPoints, d.from), to = ids(unloadingPoints, d.to);
+    var issued = 0, tripsToday = 0, trips = 0, fueled = 0;
+    num tonsToday = 0, tons = 0, fuel = 0;
+    final onLine = <RegistryEntry>[], noTons = <RegistryEntry>[], noFuel = <RegistryEntry>[];
+    for (final e in rows) {
+      if (!from.contains(e.loadingPointId) || !to.contains(e.unloadingPointId)) continue;
+      if (e.issuedAt != null && e.issuedAt!.isAfter(at)) continue;
+      if (today(e.issuedAt)) issued++;
+      final back = e.returnedAt;
+      if (back == null || back.isAfter(at)) {
+        onLine.add(e);
+        continue;
       }
-      final r = e.returnedAt;
-      if (r != null && r.year == now.year && r.month == now.month) tMonth += t;
+      final t = e.tonn ?? 0;
+      if (t <= 0) {
+        noTons.add(e);
+        continue;
+      }
+      trips++;
+      tons += t;
+      if (today(back)) {
+        tripsToday++;
+        tonsToday += t;
+      }
+      final f = e.fuel ?? 0;
+      if (f > 0) {
+        fueled++;
+        fuel += f;
+      } else {
+        noFuel.add(e);
+      }
     }
-    if (!e.returned) onLine.add(e);
-    if (e.carId != null) lastByCar[e.carId!] = e;
+    return DirectionReport(
+      direction: d,
+      issuedToday: issued,
+      tripsToday: tripsToday,
+      tonsToday: tonsToday,
+      onLine: onLine,
+      trips: trips,
+      tons: tons,
+      avgFuel: fueled == 0 ? null : fuel / fueled,
+      noTons: noTons,
+      noFuel: noFuel,
+    );
   }
-  final onLineCars = {for (final e in onLine) ?e.carId};
-  final today = DateTime(now.year, now.month, now.day);
-  final idle = <IdleCar>[];
-  for (final e in lastByCar.values) {
-    if (onLineCars.contains(e.carId)) continue;
-    final r = e.returnedAt;
-    if (r == null) continue;
-    final days = today.difference(DateTime(r.year, r.month, r.day)).inDays;
-    final kind = days > 10 ? IdleKind.home : (days > 1 ? IdleKind.repair : IdleKind.idle);
-    idle.add(IdleCar(e, days, kind));
-  }
-  idle.sort((a, b) => a.days.compareTo(b.days));
-  return RouteReport(
-    route: route,
-    issued: issued,
-    arrived: arrived,
-    tonsShift: tShift,
-    tonsMonth: tMonth,
-    tonsTotal: tTotal,
-    onLine: onLine,
-    idle: idle,
-    cars: lastByCar.length,
-  );
+
+  return OreReport(at: at, season: season, wholeDay: wholeDay, directions: [for (final d in oreDirections) one(d)]);
 }
 
-/// Текст для мессенджера (жирный — *звёздочками*, как в старой программе).
-String reportText(List<RouteReport> reports,
-    {required int shift, required DateTime now, String temperature = '', String dispatcher = ''}) {
+/// Текст для мессенджера.
+String oreReportText(OreReport r, {String temperature = '', String dispatcher = ''}) {
   final b = StringBuffer()
-    ..writeln(date(now))
-    ..writeln('Отчёт за $shift смену');
-  var line = 0;
-  for (final r in reports) {
-    line += r.onLine.length;
+    ..writeln('Отчёт за ${date(r.at)}${r.wholeDay ? '' : ', ${time(r.at)}'}')
+    ..writeln('Руда${r.season.isEmpty ? '' : ', ${r.season}'}');
+  for (final d in r.directions) {
     b
       ..writeln()
-      ..writeln(r.route.name)
-      ..writeln('Выдано путёвок: ${r.issued} шт')
-      ..writeln('Приехали: ${r.arrived} ТС')
-      ..writeln('Груз за смену: *${tons(r.tonsShift)}* т')
-      ..writeln('Груз за месяц: *${tons(r.tonsMonth)}* т')
-      ..writeln('Всего груза: *${tons(r.tonsTotal)}* т')
-      ..writeln('На линии: *${r.onLine.length}*')
-      ..writeln('Простой: ${r.idleCount(IdleKind.idle)}, ремонт: ${r.idleCount(IdleKind.repair)}, '
-          'домой: ${r.idleCount(IdleKind.home)}');
-  }
-  if (reports.length > 1) {
+      ..writeln(d.direction.title)
+      ..writeln(r.wholeDay ? 'За день:' : 'Сегодня:')
+      ..writeln('  Выдано путевых: ${d.issuedToday}')
+      ..writeln('  Перевезено: ${d.tripsToday == 0 ? '0 т' : '${tons(d.tonsToday)} т (${d.tripsToday} ${plural(d.tripsToday, 'рейс', 'рейса', 'рейсов')})'}')
+      ..writeln('На линии: ${d.carsOnLine}${d.carsOnLine == 0 ? '' : ' ТС'}');
+    if (d.trips == 0) {
+      b.writeln('С начала сезона: рейсов ещё нет');
+      continue;
+    }
     b
-      ..writeln()
-      ..writeln('Всего ТС на линии: *$line*');
+      ..writeln('С начала сезона:')
+      ..writeln('  Рейсов: ${d.trips}')
+      ..writeln('  Перевезено: ${tons(d.tons)} т')
+      ..writeln('  Средний тоннаж: ${tons(d.avgTons!)} т');
+    if (d.avgFuel != null) b.writeln('  Средний расход ГСМ: ${d.avgFuel!.round()} л на рейс');
   }
-  if (temperature.trim().isNotEmpty) {
-    b
-      ..writeln()
-      ..writeln('Температура сегодня: ${temperature.trim()} °C');
-  }
-  if (dispatcher.trim().isNotEmpty) {
-    b
-      ..writeln()
-      ..writeln('Диспетчер: ${dispatcher.trim()}');
-  }
+  if (temperature.trim().isNotEmpty) b..writeln()..writeln('Температура: ${temperature.trim()} °C');
+  if (dispatcher.trim().isNotEmpty) b..writeln()..writeln('Диспетчер: ${dispatcher.trim()}');
   return b.toString().trimRight();
 }

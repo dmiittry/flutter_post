@@ -523,10 +523,13 @@ void main() {
 
     // 6. Отчёт за смену.
     await tab('Отчёт');
-    mark('shift', find.text('1 смена (08–20)'));
-    mark('date', find.textContaining('Дата:'));
-    mark('copy', find.byTooltip('Скопировать'));
-    mark('csv', find.text('Список водителей для Excel'));
+    mark('build', find.byKey(const ValueKey('build-report')));
+    await tester.tap(find.byKey(const ValueKey('build-report')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await tester.pumpAndSettle();
+    mark('date', find.textContaining('Сегодня, '));
+    mark('copy', find.text('Скопировать'));
+    mark('csv', find.text('Кто на линии — для Excel'));
     mark('text', find.text('Текст отчёта'));
     await shot('report');
 
@@ -565,7 +568,8 @@ void main() {
     mark('prefix', field('Приставка номера ПЛ'));
     await shot('route-edit');
     await closeDialog();
-    await tester.scrollUntilVisible(find.text('Проверить обновления'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(find.text('Проверить обновления'), 300,
+        scrollable: find.descendant(of: find.byType(SettingsPage), matching: find.byType(Scrollable)).first);
     await tester.pumpAndSettle();
     mark('update', find.text('Проверить обновления'));
     await shot('settings-2');

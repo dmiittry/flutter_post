@@ -7,6 +7,8 @@ import '../core/models.dart';
 import 'contractors_page.dart';
 import 'dispatcher_dialog.dart';
 import 'drivers_page.dart';
+import 'monthly_page.dart';
+import 'people_page.dart';
 import 'places_page.dart';
 import 'queue_dialog.dart';
 import 'registry_page.dart';
@@ -39,6 +41,8 @@ class _HomeShellState extends State<HomeShell> {
   static const tabs = [
     _Tab('Путевой лист', Icons.note_add_outlined, WaybillPage()),
     _Tab('Реестр ПЛ', Icons.table_rows_outlined, RegistryPage()),
+    _Tab('Легковые и\nспецтехника', Icons.directions_car_outlined, MonthlyPage()),
+    _Tab('Водители и\nмашинисты', Icons.groups_outlined, PeoplePage()),
     _Tab('Водители', Icons.badge_outlined, DriversPage()),
     _Tab('Подрядчики', Icons.business_outlined, ContractorsPage()),
     _Tab('ТС', Icons.local_shipping_outlined, CarsPage()),
@@ -116,6 +120,7 @@ class _HomeShellState extends State<HomeShell> {
           backgroundColor: C.surface,
           selectedIndex: index,
           labelType: NavigationRailLabelType.all,
+          scrollable: true, // вкладок десять: на низком экране они прокручиваются
           indicatorColor: C.goldSoft,
           minWidth: 92,
           leading: Padding(
@@ -136,7 +141,7 @@ class _HomeShellState extends State<HomeShell> {
         const VerticalDivider(width: 1),
         Expanded(
           child: Column(children: [
-            _TopBar(title: tabs[index].title),
+            _TopBar(title: tabs[index].title.replaceAll('\n', ' ')),
             if (app.needLogin)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),

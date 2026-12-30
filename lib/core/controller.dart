@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import 'api.dart';
 import 'db.dart';
 import 'format.dart';
+import 'local_waybills.dart';
 import 'log.dart';
 import 'models.dart';
 import 'platform.dart';
@@ -177,7 +178,109 @@ class AppController extends ChangeNotifier {
     _loadRoutes();
     _reloadRefs();
     _reloadRegistry();
+    _reloadLocal();
   }
+
+  // ------------------------------------------------------------ месячные ПЛ легковых и спецтехники (только этот ПК)
+
+  List<LocalPerson> localPeople = [];
+  List<LocalWaybill> localWaybills = [];
+
+  void _reloadLocal() {
+    localPeople = [for (final (id, j) in db.localRows('local_people')) LocalPerson.fromJson(j, id: id)]
+      ..sort((a, b) => norm(a.name).compareTo(norm(b.name)));
+    localWaybills = [for (final (id, j) in db.localRows('local_waybills')) LocalWaybill.fromJson(j, id: id)];
+  }
+
+  LocalPerson saveLocalPerson(LocalPerson p) {
+    if (localPeople.any((x) => x.id != p.id && x.kind == p.kind && norm(x.name) == norm(p.name))) {
+      throw StateError('${p.name} уже есть в списке.');
+    }
+    final id = db.putLocalRow('local_people', p.id, p.toJson());
+    _reloadLocal();
+    notifyListeners();
+    return localPeople.firstWhere((x) => x.id == id);
+  }
+
+  void deleteLocalPerson(LocalPerson p) {
+    db.deleteLocalRow('local_people', p.id!);
+    _reloadLocal();
+    notifyListeners();
+  }
+
+  /// Машины портала этого вида; если искали и не нашли среди них — любые ТС (вид на портале мог быть не указан).
+  List<Car> localCars(LocalKind kind, String query) {
+    final own = [for (final c in cars) if (kind.fits(models[c.modelId]?.name ?? '')) c];
+    if (query.trim().isEmpty) return own;
+    final q = normCar(query), n = norm(query);
+    bool hit(Car c) => normCar('${c.number} ${c.board}').contains(q) || norm(carMarka(c.id)).contains(n);
+    final found = [for (final c in own) if (hit(c)) c];
+    return found.isNotEmpty ? found : [for (final c in cars) if (hit(c)) c].take(50).toList();
+  }
+
+  /// Следующий номер: по порядку внутри вида, без повторов и без обнуления.
+  int nextLocalNumber(LocalKind kind) =>
+      localWaybills.where((w) => w.kind == kind).fold(0, (m, w) => w.numbers.last > m ? w.numbers.last : m) + 1;
+
+  LocalWaybill? localWaybillFor(LocalKind kind, String regNumber, DateTime month) => localWaybills
+      .where((w) => w.kind == kind && normCar(w.regNumber) == normCar(regNumber) && w.months.contains(month))
+      .firstOrNull;
+
+  /// Первый месяц, на который у машины ещё нет ПЛ, начиная с [from].
+  DateTime freeLocalMonth(LocalKind kind, String regNumber, DateTime from) {
+    var m = monthStart(from);
+    while (localWaybillFor(kind, regNumber, m) != null) {
+      m = nextMonth(m);
+    }
+    return m;
+  }
+
+  /// Записать бланк в папку и ПЛ — в отдельный реестр этого ПК. На сайт и в очередь ничего не уходит.
+  Future<LocalWaybill> createLocalWaybill(LocalWaybill w) async {
+    if (w.number < 1) throw StateError('Укажите номер ПЛ.');
+    final clash = localWaybills
+        .where((x) => x.kind == w.kind && x.id != w.id && x.numbers.any(w.numbers.contains))
+        .firstOrNull;
+    if (clash != null) throw StateError('Номер занят: ${clash.numberText} уже есть в реестре (${clash.regNumber}).');
+    final path = await _writeLocalWaybill(w);
+    final id = db.putLocalRow('local_waybills', w.id, {...w.toJson(), 'file': path});
+    db.setString('local_mechanic', w.mechanic.trim());
+    if (w.kind == LocalKind.spec) db.setString('local_car_text:${normCar(w.regNumber)}', w.carText.trim());
+    log.info('ПЛ ${w.numberText} (${w.kind.title}) создан: ${w.regNumber}, ${w.monthText}');
+    _reloadLocal();
+    notifyListeners();
+    return localWaybills.firstWhere((x) => x.id == id);
+  }
+
+  Future<String> _writeLocalWaybill(LocalWaybill w) async {
+    final data = await rootBundle.load(w.kind.asset);
+    final bytes = fillLocalWaybill(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), w);
+    final dir = await localFolder(w.kind);
+    final file = File('${dir.path}${Platform.pathSeparator}${w.fileName}');
+    await file.writeAsBytes(bytes, flush: true);
+    if (openAfterCreate) await openFile(file.path);
+    return file.path;
+  }
+
+  /// Подпапка «Легковые» или «Спецтехника» в папке путевых листов (создаётся, если её нет).
+  Future<Directory> localFolder(LocalKind kind) async =>
+      Directory('${await outputDir()}${Platform.pathSeparator}${kind.folder}').create(recursive: true);
+
+  /// Бланк ещё раз: по записи реестра, даже если файл удалили.
+  Future<String> reprintLocalWaybill(LocalWaybill w) => _writeLocalWaybill(w);
+
+  /// Убрать ПЛ из реестра этого ПК. Файл Excel остаётся в папке.
+  void deleteLocalWaybill(LocalWaybill w) {
+    db.deleteLocalRow('local_waybills', w.id!);
+    _reloadLocal();
+    notifyListeners();
+  }
+
+  String get localMechanic => db.getString('local_mechanic') ?? '';
+
+  /// Строка «Марка и гос. номер» спецтехники: как писали в прошлый раз, иначе с портала.
+  String localCarText(Car c) =>
+      db.getString('local_car_text:${normCar(c.number)}') ?? [carMarka(c.id), c.number].where((s) => s.isNotEmpty).join(' - ');
 
   static Object? _decodeJson(String? s) {
     if (s == null) return null;
@@ -1177,16 +1280,23 @@ class AppController extends ChangeNotifier {
 
   // ------------------------------------------------------------ отчёт
 
-  String? _reportKey;
-  List<RouteReport> _reportCache = const [];
+  /// Сезон отчёта: текущий по датам, иначе тот, что держит этот ПК.
+  int? get reportSeasonId => currentSeasonId() ?? syncSeasonId;
 
-  List<RouteReport> reports({required int shift, DateTime? now, List<RoutePreset>? only}) {
+  /// Отчёт на сейчас ([day] — сегодня) или за прошедший день целиком.
+  OreReport oreReport({required DateTime day, int? seasonId, DateTime? now}) {
     final t = now ?? DateTime.now();
-    final key = '$registryRevision|$shift|${t.year}-${t.month}-${t.day} ${t.hour}:${t.minute}|'
-        '${(only ?? routes).map((r) => jsonEncode(r.toJson())).join(';')}';
-    if (_reportKey == key) return _reportCache;
-    _reportKey = key;
-    return _reportCache = [for (final r in only ?? routes) buildReport(r, registry, shift: shift, now: t)];
+    final past = DateTime(day.year, day.month, day.day).isBefore(DateTime(t.year, t.month, t.day));
+    return buildOreReport(
+      registry,
+      at: past ? DateTime(day.year, day.month, day.day, 23, 59, 59) : t,
+      wholeDay: past,
+      seasonId: seasonId,
+      season: seasons[seasonId]?.name ?? '',
+      loadingPoints: loadingPoints,
+      unloadingPoints: unloadingPoints,
+      cargo: cargo,
+    );
   }
 
   // ------------------------------------------------------------ обновление программы

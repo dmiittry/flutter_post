@@ -332,11 +332,14 @@ class _CarCard extends StatelessWidget {
   }
 }
 
-Future<void> showCarDialog(BuildContext context, Car? c) => showDialog<void>(context: context, builder: (_) => _CarDialog(c));
+/// [modelId] — вид ТС для новой машины (например «Легковой»).
+Future<void> showCarDialog(BuildContext context, Car? c, {int? modelId}) =>
+    showDialog<void>(context: context, builder: (_) => _CarDialog(c, modelId));
 
 class _CarDialog extends StatefulWidget {
-  const _CarDialog(this.c);
+  const _CarDialog(this.c, [this.modelId]);
   final Car? c;
+  final int? modelId;
 
   @override
   State<_CarDialog> createState() => _CarDialogState();
@@ -348,7 +351,7 @@ class _CarDialogState extends State<_CarDialog> {
   late final vin = TextEditingController(text: widget.c?.vin ?? '');
   late final board = TextEditingController(text: widget.c?.board ?? '');
   late int? markaId = widget.c?.markaId;
-  late int? modelId = widget.c?.modelId;
+  late int? modelId = widget.c?.modelId ?? widget.modelId;
   bool busy = false;
   String? error;
 

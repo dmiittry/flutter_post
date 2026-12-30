@@ -17,6 +17,7 @@ import 'package:agroup_post/ui/queue_dialog.dart';
 import 'package:agroup_post/ui/registry_page.dart';
 import 'package:agroup_post/ui/settings_page.dart';
 import 'package:agroup_post/ui/update.dart';
+import 'package:agroup_post/ui/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -251,9 +252,45 @@ void main() {
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Отчёт'));
+    await tester.tap(find.text('Отчёт').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Текст отчёта'), findsNothing); // отчёт появляется только по кнопке
+    await tester.tap(find.byKey(const ValueKey('build-report')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await shot('12_otchet');
-    expect(find.textContaining('Выдано путёвок'), findsWidgets);
+    expect(find.textContaining('Выдано путевых: '), findsOneWidget);
+
+    // Месячные ПЛ: машинист заводится из формы, ПЛ — в отдельный реестр, на сайт не уходит.
+    final queued = app.outboxCount;
+    await tester.tap(find.text('Легковые и\nспецтехника').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Спецтехника').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PickerField, 'ТС с портала'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'а001');
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('А001АА14').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Новый: машинист').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('person-name')), 'иванов пётр сергеевич');
+    await tester.tap(find.byKey(const ValueKey('save-person')));
+    await tester.pumpAndSettle();
+    await shot('17_spectehnika');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('create-local')));
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+    });
+    await shot('18_spec_reestr');
+    expect(app.localWaybills.single.numberText, 'СТ-1');
+    expect(File(app.localWaybills.single.file).existsSync(), isTrue);
+    expect(app.outboxCount, queued);
+    await tester.tap(find.text('Легковой').first);
+    await shot('19_legkovoy');
+    await tester.tap(find.text('Водители и\nмашинисты').first);
+    await shot('20_lyudi');
+    expect(find.text('Иванов Пётр Сергеевич'), findsWidgets);
 
     await tester.tap(find.text('Настройки'));
     await shot('13_nastroyki');
