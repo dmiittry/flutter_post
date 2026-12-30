@@ -92,7 +92,7 @@ void main() {
       ..['cars/'] = [
         for (final e in cars.entries)
           {'id': e.key, 'number': e.value.$1, 'marka': e.value.$2, 'pod': e.value.$3,
-            if (const {101: '7', 105: '22', 107: '15'}[e.key] case final b?) 'board_number': b},
+            'board_number': ?const {101: '7', 105: '22', 107: '15'}[e.key]},
       ]
       ..['podryads/'] = [
         for (final e in contractors.entries)
